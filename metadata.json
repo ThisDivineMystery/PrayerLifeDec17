@@ -1,0 +1,8 @@
+{
+  "name": "Remix: PrayerLife",
+  "description": "An application designed to enhance your prayer life, keep daily logs, celebrate answered prayers, receive AI assistance for specific prayers, track faith metrics and streaks, and share prayers with a community.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

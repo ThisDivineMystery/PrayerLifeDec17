@@ -1,0 +1,117 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Represents a user account and settings",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "prayerPreferences": {
+          "type": "object"
+        },
+        "streakCount": {
+          "type": "integer"
+        },
+        "lastPrayerDate": {
+          "type": "string"
+        },
+        "level": {
+          "type": "string"
+        },
+        "unlockedBadges": {
+          "type": "array"
+        }
+      },
+      "required": ["email", "createdAt"]
+    },
+    "PrayerEntry": {
+      "title": "PrayerEntry",
+      "description": "A daily prayer log entry",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "content": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "isAnswered": {
+          "type": "boolean"
+        },
+        "answeredAt": {
+          "type": "string"
+        },
+        "specificityPrompt": {
+          "type": "string"
+        },
+        "aiSuggestions": {
+          "type": "string"
+        },
+        "isShared": {
+          "type": "boolean"
+        }
+      },
+      "required": ["userId", "createdAt", "content"]
+    },
+    "CommunityPost": {
+      "title": "CommunityPost",
+      "description": "A shared prayer post in the community",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string"
+        },
+        "authorName": {
+          "type": "string"
+        },
+        "authorAvatarColor": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "content": {
+          "type": "string"
+        },
+        "prayersCount": {
+          "type": "integer"
+        },
+        "prayedUsers": {
+          "type": "array"
+        }
+      },
+      "required": ["userId", "authorName", "createdAt", "content"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "User definitions and game state tracking"
+    },
+    "/prayers/{prayerId}": {
+      "schema": "PrayerEntry",
+      "description": "Prayer entries collection"
+    },
+    "/community/{postId}": {
+      "schema": "CommunityPost",
+      "description": "Community shared prayer posts"
+    }
+  }
+}

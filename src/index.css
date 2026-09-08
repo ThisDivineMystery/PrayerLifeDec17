@@ -1,0 +1,63 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;850;900&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;500&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Space Grotesk", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  
+  --color-sacred-pink: #d982c2;
+  --color-sacred-purple: #7f50bf;
+  --color-sacred-pink-light: #fdf2f9;
+  --color-sacred-purple-light: #f5f0fa;
+  --color-sacred-dark: #1b1030;
+}
+
+/* Custom background of soothing, vibrant spiritual energy */
+.sacred-bg {
+  background: radial-gradient(circle at top left, rgba(217, 130, 194, 0.08) 0%, transparent 40%),
+              radial-gradient(circle at bottom right, rgba(127, 80, 191, 0.08) 0%, transparent 50%),
+              linear-gradient(to bottom, #fdfbfe, #f6f0fa);
+}
+
+/* Glasscard with soft tint border alignment */
+.sacred-card {
+  background: rgba(255, 255, 255, 0.85);
+  backdrop-filter: blur(16px);
+  border: 1px solid rgba(127, 80, 191, 0.08);
+  box-shadow: 0 8px 30px rgba(127, 80, 191, 0.03);
+}
+
+/* Illustrated Icon Container - contemporary sacred aesthetic */
+.illustrated-icon-purple {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 20px;
+  background: linear-gradient(135deg, rgba(127, 80, 191, 0.1) 0%, rgba(217, 130, 194, 0.05) 100%);
+  border: 1px solid rgba(127, 80, 191, 0.15);
+  box-shadow: inset 0 2px 4px rgba(127, 80, 191, 0.05);
+  color: #7f50bf;
+}
+
+.illustrated-icon-pink {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 20px;
+  background: linear-gradient(135deg, rgba(217, 130, 194, 0.12) 0%, rgba(127, 80, 191, 0.04) 100%);
+  border: 1px solid rgba(217, 130, 194, 0.2);
+  box-shadow: inset 0 2px 4px rgba(217, 130, 194, 0.05);
+  color: #d982c2;
+}
+
+.illustrated-icon-gold {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 20px;
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.1) 0%, rgba(217, 130, 194, 0.05) 100%);
+  border: 1px solid rgba(245, 158, 11, 0.15);
+  color: #d97706;
+}
+
