@@ -17,7 +17,9 @@ import {
   dataService, 
   UserProfile, 
   PrayerEntry, 
-  isRealConfig
+  isRealConfig,
+  auth,
+  onAuthStateChanged
 } from "./firebase";
 import { Onboarding } from "./components/Onboarding";
 import { DailyLog } from "./components/DailyLog";
@@ -33,7 +35,16 @@ export default function App() {
   const [autoFocusNewEntry, setAutoFocusNewEntry] = useState(false);
   
   const [loading, setLoading] = useState(true);
+  const [authActionLoading, setAuthActionLoading] = useState(false);
+  const [authNotification, setAuthNotification] = useState<{ message: string; type: "success" | "info" | "error" } | null>(null);
   const [completedStepsMap, setCompletedStepsMap] = useState<Record<number, boolean>>({});
+
+  const showNotification = (message: string, type: "success" | "info" | "error" = "info") => {
+    setAuthNotification({ message, type });
+    setTimeout(() => {
+      setAuthNotification((curr) => (curr?.message === message ? null : curr));
+    }, 4500);
+  };
 
   const handleNavigateTab = (
     tab: "journey" | "logs" | "metrics",
@@ -49,24 +60,94 @@ export default function App() {
     }
   };
 
-  // Fetch initial profile
+  // Listen for Firebase Auth state changes & keep synchronized with local browser storage
   useEffect(() => {
-    async function init() {
-      try {
-        const { profile: userProfile } = await dataService.mockLogin();
-        setProfile(userProfile);
-        
-        // Load data
-        const prayerLogs = await dataService.getPrayers(userProfile.uid);
-        setPrayers(prayerLogs);
-      } catch (err) {
-        console.error("Initiation error:", err);
-      } finally {
-        setLoading(false);
-      }
+    let unsubscribe = () => {};
+
+    if (auth) {
+      unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+        try {
+          if (firebaseUser) {
+            // Logged in with Google: restore/sync profile and prayers
+            const userProfile = await dataService.getOrCreateProfile(
+              firebaseUser.uid,
+              firebaseUser.email || "",
+              firebaseUser.displayName || "Believer",
+              firebaseUser.photoURL || undefined
+            );
+            setProfile(userProfile);
+            const prayerLogs = await dataService.getPrayers(firebaseUser.uid);
+            setPrayers(prayerLogs);
+          } else {
+            // Local guest mode: restore from local browser storage
+            const { profile: localProfile } = await dataService.getLocalGuestProfile();
+            setProfile(localProfile);
+            const prayerLogs = await dataService.getPrayers(localProfile.uid);
+            setPrayers(prayerLogs);
+          }
+        } catch (err) {
+          console.error("Auth state change error:", err);
+        } finally {
+          setLoading(false);
+        }
+      });
+    } else {
+      // Offline / Local browser storage engine
+      (async () => {
+        try {
+          const { profile: localProfile } = await dataService.getLocalGuestProfile();
+          setProfile(localProfile);
+          const prayerLogs = await dataService.getPrayers(localProfile.uid);
+          setPrayers(prayerLogs);
+        } catch (err) {
+          console.error("Local persistence init error:", err);
+        } finally {
+          setLoading(false);
+        }
+      })();
     }
-    init();
+
+    return () => unsubscribe();
   }, []);
+
+  // Google Login Handler
+  const handleGoogleLogin = async () => {
+    setAuthActionLoading(true);
+    try {
+      const { user, profile: newProfile } = await dataService.loginWithGoogle();
+      setProfile(newProfile);
+      const prayerLogs = await dataService.getPrayers(newProfile.uid);
+      setPrayers(prayerLogs);
+      showNotification(`Welcome back, ${newProfile.displayName}! Prayers and streak synced.`, "success");
+    } catch (err: any) {
+      console.warn("Google sign-in outcome:", err);
+      if (err?.code === "auth/popup-closed-by-user") {
+        showNotification("Sign-in window was closed. Local storage remains active.", "info");
+      } else if (err?.code === "auth/network-request-failed") {
+        showNotification("Network timeout during sign-in. Your prayers remain safe in browser storage.", "error");
+      } else {
+        showNotification(err?.message || "Could not sign in with Google. Local browser storage active.", "info");
+      }
+    } finally {
+      setAuthActionLoading(false);
+    }
+  };
+
+  // Sign Out Handler
+  const handleLogout = async () => {
+    setAuthActionLoading(true);
+    try {
+      const guestProfile = await dataService.logout();
+      setProfile(guestProfile);
+      const prayerLogs = await dataService.getPrayers(guestProfile.uid);
+      setPrayers(prayerLogs);
+      showNotification("Signed out. Switched to local browser storage.", "info");
+    } catch (err) {
+      console.error("Logout error:", err);
+    } finally {
+      setAuthActionLoading(false);
+    }
+  };
 
   // Save profile helper whenever modified
   const updateProfileAndSave = async (updated: UserProfile) => {
@@ -211,11 +292,9 @@ export default function App() {
 
   // Delete prayer
   const handleDeletePrayer = async (id: string) => {
-    await dataService.deletePrayer(id);
+    await dataService.deletePrayer(id, profile?.uid);
     setPrayers((prev) => prev.filter((p) => p.id !== id));
   };
-
-
 
   // Handle plan steps checkboxes local tracking
   const handleCompletePlanStep = (stepIdx: number) => {
@@ -261,8 +340,9 @@ export default function App() {
         <div className="space-y-4 text-center">
           <div className="w-12 h-12 rounded-full border-4 border-sacred-pink border-t-transparent animate-spin mx-auto" />
           <p className="text-xs font-bold text-sacred-pink uppercase tracking-widest animate-pulse font-mono">
-            Reading Book of Remembrance...
+            Opening Your Secret Place...
           </p>
+          <span className="text-[11px] text-slate-400 block">Loading prayers &amp; spiritual progress</span>
         </div>
       </div>
     );
@@ -286,15 +366,28 @@ export default function App() {
           };
           await updateProfileAndSave(updatedProfile);
         }}
-        userEmail={profile.email} 
+        userEmail={profile.isGoogleUser ? profile.email : undefined} 
       />
     );
   }
 
   return (
     <div className="min-h-screen sacred-bg text-slate-800 flex flex-col justify-between font-sans">
+      {/* AUTH STATUS NOTIFICATION BANNER */}
+      {authNotification && (
+        <div className={`py-2 px-4 text-xs font-medium text-center transition-all ${
+          authNotification.type === "success" 
+            ? "bg-emerald-50 text-emerald-800 border-b border-emerald-200"
+            : authNotification.type === "error"
+            ? "bg-rose-50 text-rose-800 border-b border-rose-200"
+            : "bg-amber-50 text-amber-900 border-b border-amber-200"
+        }`}>
+          {authNotification.message}
+        </div>
+      )}
+
       {/* TOP NAVIGATION HEADBAR */}
-      <header className="sticky top-0 z-40 bg-white/80 backdrop-blur-md border-b border-sacred-purple/5 py-3 px-6 shadow-sm flex justify-between items-center">
+      <header className="sticky top-0 z-40 bg-white/85 backdrop-blur-md border-b border-sacred-purple/10 py-2.5 px-4 sm:px-6 shadow-xs flex justify-between items-center gap-3">
         <button 
           type="button"
           onClick={async () => {
@@ -311,43 +404,94 @@ export default function App() {
               await updateProfileAndSave(updatedProfile);
             }
           }}
-          className="flex items-center gap-3 cursor-pointer text-left focus:outline-none group bg-transparent border-none p-0 outline-none select-none active:scale-95 transition-all duration-200"
+          className="flex items-center gap-2.5 cursor-pointer text-left focus:outline-none group bg-transparent border-none p-0 outline-none select-none active:scale-95 transition-all duration-200 shrink-0"
           title="Go back to Welcome Homepage"
         >
           <img 
             src={prayerlifeLogo} 
             alt="PrayerLife Logo" 
-            className="w-11 h-11 rounded-full shadow-md object-cover border border-sacred-purple/10 group-hover:scale-105 transition-transform duration-200"
+            className="w-10 h-10 rounded-full shadow-md object-cover border border-sacred-purple/15 group-hover:scale-105 transition-transform duration-200"
             referrerPolicy="no-referrer"
           />
-          <div className="text-left leading-tight">
+          <div className="text-left leading-tight hidden xs:block">
             <h1 className="text-base font-black tracking-tight text-slate-900 font-display group-hover:text-sacred-purple transition-colors duration-200">PrayerLife</h1>
-            <span className="text-[9px] text-sacred-purple font-bold uppercase tracking-widest">
-              My PrayerLife Dashboard
+            <span className="text-[9px] text-sacred-purple font-bold uppercase tracking-widest block">
+              {profile?.isGoogleUser ? "Cloud Synced" : "Browser Storage"}
             </span>
           </div>
         </button>
 
-        {/* Profile Info / Heat Streaks */}
-        <div className="flex items-center gap-6">
-          <div className="hidden sm:flex items-center gap-2 text-xs font-bold">
-            <div className="p-1.5 px-3 bg-sacred-pink-light/80 rounded-full text-sacred-pink flex items-center gap-1.5 border border-sacred-pink/15">
-              <Flame className="w-4 h-4 fill-sacred-pink text-sacred-pink animate-pulse" />
+        {/* Profile Info / Heat Streaks & Auth Controls */}
+        <div className="flex items-center gap-2.5 sm:gap-4">
+          {/* Streak & Level badges */}
+          <div className="flex items-center gap-1.5 sm:gap-2 text-xs font-bold">
+            <div className="py-1 px-2.5 bg-sacred-pink-light/80 rounded-full text-sacred-pink flex items-center gap-1.5 border border-sacred-pink/15">
+              <Flame className="w-3.5 h-3.5 fill-sacred-pink text-sacred-pink animate-pulse" />
               <span>Streak: <strong className="font-extrabold font-mono text-slate-950">{profile?.streakCount || 0}d</strong></span>
             </div>
             
-            <div className="p-1.5 px-3 bg-sacred-purple-light/80 border border-sacred-purple/15 rounded-full text-sacred-purple">
+            <div className="hidden sm:flex py-1 px-2.5 bg-sacred-purple-light/80 border border-sacred-purple/15 rounded-full text-sacred-purple text-[11px]">
               🛡️ {profile?.level}
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
-            <div className="text-right leading-none hidden md:block">
-              <div className="text-xs font-bold text-slate-800">{profile?.displayName}</div>
-              <span className="text-[8px] font-mono text-slate-400">{profile?.email}</span>
-            </div>
+          {/* User Auth Section */}
+          <div className="flex items-center gap-2">
+            {profile?.isGoogleUser ? (
+              <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-full py-0.5 pl-1 pr-2 shadow-xs">
+                {profile.photoURL ? (
+                  <img 
+                    src={profile.photoURL} 
+                    alt={profile.displayName} 
+                    className="w-7 h-7 rounded-full object-cover border border-sacred-purple/20"
+                    referrerPolicy="no-referrer"
+                  />
+                ) : (
+                  <div className="w-7 h-7 rounded-full bg-sacred-purple text-white font-bold text-xs flex items-center justify-center">
+                    {profile.displayName?.charAt(0)?.toUpperCase() || "B"}
+                  </div>
+                )}
+                
+                <div className="text-left leading-none hidden md:block">
+                  <div className="text-xs font-bold text-slate-800 flex items-center gap-1">
+                    <span>{profile.displayName}</span>
+                    <CheckCircle className="w-3 h-3 text-emerald-600 inline" />
+                  </div>
+                  <span className="text-[8px] font-mono text-slate-400">{profile.email}</span>
+                </div>
 
-            {/* Simple user settings / reset onboarding as debug flow if wanted */}
+                <button
+                  onClick={handleLogout}
+                  disabled={authActionLoading}
+                  className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-full transition-colors cursor-pointer"
+                  title="Sign out to local guest mode"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={handleGoogleLogin}
+                disabled={authActionLoading}
+                className="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 hover:text-slate-900 text-xs font-semibold rounded-xl border border-slate-300 shadow-xs hover:shadow transition-all duration-150 cursor-pointer active:scale-95 disabled:opacity-50"
+                title="Sign in with Google to sync your prayers and streak across devices"
+              >
+                {authActionLoading ? (
+                  <div className="w-3.5 h-3.5 border-2 border-sacred-purple border-t-transparent rounded-full animate-spin" />
+                ) : (
+                  <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24">
+                    <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z" />
+                    <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.26v3.15C3.26 21.36 7.33 24 12 24z" />
+                    <path fill="#FBBC05" d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.13-1.55.38-2.27V6.58H1.26C.46 8.16 0 9.97 0 12s.46 3.84 1.26 5.42l4.02-3.15z" />
+                    <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.33 0 3.26 2.64 1.26 6.58l4.02 3.15c.95-2.83 3.6-4.98 6.72-4.98z" />
+                  </svg>
+                )}
+                <span className="whitespace-nowrap hidden sm:inline">Sign in with Google</span>
+                <span className="whitespace-nowrap sm:hidden">Sign In</span>
+              </button>
+            )}
+
+            {/* Assessment quiz reset button */}
             <button
               onClick={async () => {
                 if (profile) {
@@ -363,10 +507,10 @@ export default function App() {
                   await updateProfileAndSave(reset);
                 }
               }}
-              className="px-3 py-1.5 text-sacred-purple hover:text-white hover:bg-sacred-purple rounded-lg text-[10px] font-bold border border-sacred-purple/20 transition-colors duration-200 cursor-pointer"
+              className="px-2.5 py-1.5 text-sacred-purple hover:text-white hover:bg-sacred-purple rounded-lg text-[10px] font-bold border border-sacred-purple/20 transition-colors duration-200 cursor-pointer whitespace-nowrap"
               title="Re-run assessment quiz"
             >
-              Take Quiz
+              Quiz
             </button>
           </div>
         </div>

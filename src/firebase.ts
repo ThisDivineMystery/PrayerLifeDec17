@@ -1,16 +1,36 @@
 import { initializeApp, getApp, getApps } from "firebase/app";
-import { getAuth, signInWithPopup, GoogleAuthProvider, signOut, signInAnonymously } from "firebase/auth";
-import { getFirestore, doc, setDoc, getDoc, getDocs, collection, query, where, orderBy, updateDoc, deleteDoc, addDoc, onSnapshot } from "firebase/firestore";
+import { 
+  getAuth, 
+  signInWithPopup, 
+  GoogleAuthProvider, 
+  signOut, 
+  onAuthStateChanged,
+  User as FirebaseUser 
+} from "firebase/auth";
+import { 
+  getFirestore, 
+  doc, 
+  setDoc, 
+  getDoc, 
+  getDocs, 
+  collection, 
+  query, 
+  where, 
+  deleteDoc, 
+  getDocFromServer 
+} from "firebase/firestore";
 import firebaseConfig from "../firebase-applet-config.json";
 
 // Check if credentials are real configuration
-const isRealConfig = firebaseConfig && 
+const isRealConfig = Boolean(
+  firebaseConfig && 
   firebaseConfig.apiKey && 
   firebaseConfig.apiKey !== "placeholder-api-key" &&
   !firebaseConfig.apiKey.includes("placeholder") &&
-  !firebaseConfig.apiKey.includes("remixed");
+  !firebaseConfig.apiKey.includes("remixed")
+);
 
-let app;
+let app: any = null;
 let db: any = null;
 let auth: any = null;
 let provider: any = null;
@@ -18,18 +38,32 @@ let provider: any = null;
 if (isRealConfig) {
   try {
     app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
-    db = getFirestore(app, firebaseConfig.firestoreDatabaseId || "(default)");
+    db = firebaseConfig.firestoreDatabaseId 
+      ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
+      : getFirestore(app);
     auth = getAuth(app);
     provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: "select_account" });
     console.log("[Firebase] Successfully initialized with active credentials.");
+
+    // Validate connection to Firestore as per guidelines
+    (async () => {
+      try {
+        await getDocFromServer(doc(db, "test", "connection"));
+      } catch (error) {
+        if (error instanceof Error && error.message.includes("the client is offline")) {
+          console.warn("[Firebase] Client is currently offline. Using LocalStorage fallback.");
+        }
+      }
+    })();
   } catch (err) {
-    console.error("[Firebase] Initialization failed, falling back to mock:", err);
+    console.error("[Firebase] Initialization failed, falling back to local storage:", err);
   }
 } else {
   console.log("[Firebase] Utilizing offline LocalStorage engine.");
 }
 
-export { db, auth, provider, isRealConfig };
+export { db, auth, provider, isRealConfig, onAuthStateChanged };
 
 // ==========================================
 // UNIFIED DATA SERVICE (LOCAL + FIREBASE SYNC)
@@ -39,6 +73,8 @@ export interface UserProfile {
   uid: string;
   email: string;
   displayName: string;
+  photoURL?: string;
+  isGoogleUser?: boolean;
   streakCount: number;
   lastPrayerDate: string | null;
   level: "PrayerLife Foundation" | "Steady Prayer" | "Faith Builder" | "Prayer Warrior";
@@ -72,14 +108,22 @@ export interface CommunityPost {
   content: string;
   createdAt: string;
   prayersCount: number;
-  prayedUsers: string[]; // List of userIds who prayed/cheered for this
+  prayedUsers: string[];
 }
 
 // Initial defaults
-const DEFAULT_PROFILE = (uid: string, email: string, name: string): UserProfile => ({
+const DEFAULT_PROFILE = (
+  uid: string, 
+  email: string, 
+  name: string, 
+  photoURL?: string, 
+  isGoogleUser: boolean = false
+): UserProfile => ({
   uid,
   email,
   displayName: name || "Believer",
+  photoURL,
+  isGoogleUser,
   streakCount: 0,
   lastPrayerDate: null,
   level: "PrayerLife Foundation",
@@ -92,7 +136,7 @@ const DEFAULT_PROFILE = (uid: string, email: string, name: string): UserProfile 
   }
 });
 
-// Mock Storage keys
+// Browser LocalStorage Keys for reliable offline and cross-visit persistence
 const LOCAL_USER_KEY = "prayerlife_user";
 const LOCAL_PRAYERS_KEY = "prayerlife_prayers";
 const LOCAL_COMMUNITY_KEY = "prayerlife_community";
@@ -132,9 +176,9 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
       emailVerified: auth?.currentUser?.emailVerified,
       isAnonymous: auth?.currentUser?.isAnonymous,
       tenantId: auth?.currentUser?.tenantId,
-      providerInfo: auth?.currentUser?.providerData?.map((provider: any) => ({
-        providerId: provider.providerId,
-        email: provider.email,
+      providerInfo: auth?.currentUser?.providerData?.map((p: any) => ({
+        providerId: p.providerId,
+        email: p.email,
       })) || []
     },
     operationType,
@@ -146,78 +190,184 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
 
 export const isRealFirebaseSessionForUser = (uid?: string): boolean => {
   if (!isRealConfig || !db || !auth) return false;
-  if (uid === "local-warrior-id") return false;
-  return !!auth.currentUser && auth.currentUser.uid !== "local-warrior-id";
+  if (!auth.currentUser) return false;
+  if (uid && uid === "local-warrior-id") return false;
+  if (uid && auth.currentUser.uid !== uid) return false;
+  return true;
 };
 
 // Core Service Methods
 export const dataService = {
   // --- AUTH METHODS ---
-  async loginWithGoogle(): Promise<{ user: any; profile: UserProfile }> {
+  async loginWithGoogle(): Promise<{ user: FirebaseUser; profile: UserProfile }> {
     if (isRealConfig && auth && provider) {
-      try {
-        const result = await signInWithPopup(auth, provider);
-        const user = result.user;
-        const profile = await this.getOrCreateProfile(user.uid, user.email || "", user.displayName || "");
-        return { user, profile };
-      } catch (err) {
-        console.error("Firebase Login failed, logging in as Guest:", err);
-        return this.mockLogin();
+      const result = await signInWithPopup(auth, provider);
+      const user = result.user;
+
+      // Check if there was an existing local guest profile to merge
+      const localProfileStr = localStorage.getItem(LOCAL_USER_KEY);
+      let localGuestProfile: UserProfile | null = null;
+      if (localProfileStr) {
+        try {
+          const parsed = JSON.parse(localProfileStr);
+          if (!parsed.isGoogleUser) {
+            localGuestProfile = parsed;
+          }
+        } catch {}
       }
+
+      const profile = await this.getOrCreateProfile(
+        user.uid,
+        user.email || "",
+        user.displayName || "Believer",
+        user.photoURL || undefined,
+        localGuestProfile
+      );
+
+      // Migrate local prayers created as guest to this user account
+      await this.migrateLocalPrayersToUser(user.uid);
+
+      return { user, profile };
     } else {
-      return this.mockLogin();
+      throw new Error("Google Login is not available. Using local browser storage.");
     }
+  },
+
+  async getLocalGuestProfile(): Promise<{ user: any; profile: UserProfile }> {
+    const local = localStorage.getItem(LOCAL_USER_KEY);
+    if (local) {
+      try {
+        const parsed = JSON.parse(local) as UserProfile;
+        return {
+          user: {
+            uid: parsed.uid,
+            email: parsed.email,
+            displayName: parsed.displayName,
+            photoURL: parsed.photoURL
+          },
+          profile: parsed
+        };
+      } catch {}
+    }
+
+    const defaultGuest = DEFAULT_PROFILE("local-warrior-id", "guest@prayerlife.local", "Prayer Warrior", undefined, false);
+    localStorage.setItem(LOCAL_USER_KEY, JSON.stringify(defaultGuest));
+    return {
+      user: {
+        uid: defaultGuest.uid,
+        email: defaultGuest.email,
+        displayName: defaultGuest.displayName
+      },
+      profile: defaultGuest
+    };
   },
 
   async mockLogin(): Promise<{ user: any; profile: UserProfile }> {
-    if (isRealConfig && auth) {
-      try {
-        const userCredential = await signInAnonymously(auth);
-        const user = userCredential.user;
-        const profile = await this.getOrCreateProfile(
-          user.uid,
-          user.email || "prayerwarrior@faith.com",
-          user.displayName || "Prayer Warrior"
-        );
-        return { user, profile };
-      } catch (err) {
-        console.warn("Firebase Anonymous login failed, falling back to local guest model:", err);
-      }
-    }
-
-    const mockUser = {
-      uid: "local-warrior-id",
-      email: "prayerwarrior@faith.com",
-      displayName: "Prayer Warrior"
-    };
-    const profile = await this.getOrCreateProfile(mockUser.uid, mockUser.email, mockUser.displayName);
-    return { user: mockUser, profile };
+    return this.getLocalGuestProfile();
   },
 
-  async logout(): Promise<void> {
+  async logout(): Promise<UserProfile> {
     if (isRealConfig && auth) {
-      await signOut(auth);
+      try {
+        await signOut(auth);
+      } catch (err) {
+        console.warn("[Firebase] Logout error:", err);
+      }
+    }
+    // Return to guest profile
+    const { profile } = await this.getLocalGuestProfile();
+    return profile;
+  },
+
+  // Migrate local prayers created under guest session to authenticated Google user
+  async migrateLocalPrayersToUser(newUserId: string): Promise<void> {
+    const current = localStorage.getItem(LOCAL_PRAYERS_KEY);
+    if (!current) return;
+    try {
+      const list = JSON.parse(current) as PrayerEntry[];
+      let hasChanges = false;
+      const updatedList: PrayerEntry[] = [];
+
+      for (const prayer of list) {
+        if (prayer.userId === "local-warrior-id" || !prayer.userId || prayer.userId !== newUserId) {
+          const updated = { ...prayer, userId: newUserId };
+          updatedList.push(updated);
+          hasChanges = true;
+          // Sync to Firestore if authenticated
+          if (isRealFirebaseSessionForUser(newUserId)) {
+            try {
+              const prayerRef = doc(db, "prayers", updated.id);
+              await setDoc(prayerRef, updated, { merge: true });
+            } catch (e) {
+              console.warn("[Firebase] Could not sync migrated prayer to cloud:", e);
+            }
+          }
+        } else {
+          updatedList.push(prayer);
+        }
+      }
+
+      if (hasChanges) {
+        localStorage.setItem(LOCAL_PRAYERS_KEY, JSON.stringify(updatedList));
+      }
+    } catch (err) {
+      console.error("[Firebase] Error migrating local prayers:", err);
     }
   },
 
   // --- PROFILE METHODS ---
-  async getOrCreateProfile(uid: string, email: string, name: string): Promise<UserProfile> {
-    if (isRealFirebaseSessionForUser(uid)) {
+  async getOrCreateProfile(
+    uid: string, 
+    email: string, 
+    name: string, 
+    photoURL?: string,
+    guestProfileToMerge?: UserProfile | null
+  ): Promise<UserProfile> {
+    const isGoogle = isRealFirebaseSessionForUser(uid);
+    let baseProfile = DEFAULT_PROFILE(uid, email, name, photoURL, isGoogle);
+
+    if (isGoogle) {
       try {
         const userRef = doc(db, "users", uid);
         const userSnap = await getDoc(userRef);
+
         if (userSnap.exists()) {
-          return { ...DEFAULT_PROFILE(uid, email, name), ...userSnap.data() } as UserProfile;
+          const remoteData = userSnap.data() as Partial<UserProfile>;
+          const merged: UserProfile = {
+            ...baseProfile,
+            ...remoteData,
+            displayName: name || remoteData.displayName || baseProfile.displayName,
+            photoURL: photoURL || remoteData.photoURL,
+            isGoogleUser: true
+          };
+          localStorage.setItem(LOCAL_USER_KEY, JSON.stringify(merged));
+          return merged;
         } else {
-          const newProfile = DEFAULT_PROFILE(uid, email, name);
-          await setDoc(userRef, newProfile);
-          return newProfile;
+          // Brand new profile in Firestore: carry over any local guest streaks/badges
+          if (guestProfileToMerge) {
+            baseProfile.streakCount = Math.max(baseProfile.streakCount, guestProfileToMerge.streakCount || 0);
+            baseProfile.lastPrayerDate = guestProfileToMerge.lastPrayerDate || baseProfile.lastPrayerDate;
+            baseProfile.level = guestProfileToMerge.level || baseProfile.level;
+            baseProfile.unlockedBadges = Array.from(new Set([
+              ...(baseProfile.unlockedBadges || []),
+              ...(guestProfileToMerge.unlockedBadges || [])
+            ]));
+            if (guestProfileToMerge.prayerPreferences) {
+              baseProfile.prayerPreferences = {
+                ...baseProfile.prayerPreferences,
+                ...guestProfileToMerge.prayerPreferences
+              };
+            }
+          }
+          await setDoc(userRef, baseProfile);
+          localStorage.setItem(LOCAL_USER_KEY, JSON.stringify(baseProfile));
+          return baseProfile;
         }
       } catch (err: any) {
         if (err?.code === "permission-denied" || String(err).includes("permission")) {
           handleFirestoreError(err, OperationType.GET, `users/${uid}`);
         }
-        console.error("Error reading profile, returning local:", err);
+        console.error("Error reading profile, returning local cache:", err);
       }
     }
 
@@ -225,16 +375,19 @@ export const dataService = {
     const local = localStorage.getItem(LOCAL_USER_KEY);
     if (local) {
       try {
-        const parsed = JSON.parse(local);
+        const parsed = JSON.parse(local) as UserProfile;
         if (parsed.uid === uid) return parsed;
+        if (uid === "local-warrior-id" && parsed.uid) return parsed;
       } catch {}
     }
-    const newLocalProfile = DEFAULT_PROFILE(uid, email, name);
-    localStorage.setItem(LOCAL_USER_KEY, JSON.stringify(newLocalProfile));
-    return newLocalProfile;
+    localStorage.setItem(LOCAL_USER_KEY, JSON.stringify(baseProfile));
+    return baseProfile;
   },
 
   async saveProfile(profile: UserProfile): Promise<void> {
+    // Always preserve locally in browser storage across visits
+    localStorage.setItem(LOCAL_USER_KEY, JSON.stringify(profile));
+
     if (isRealFirebaseSessionForUser(profile.uid)) {
       try {
         const userRef = doc(db, "users", profile.uid);
@@ -244,14 +397,22 @@ export const dataService = {
         if (err?.code === "permission-denied" || String(err).includes("permission")) {
           handleFirestoreError(err, OperationType.WRITE, `users/${profile.uid}`);
         }
-        console.error("Firebase save profile error, using fallback:", err);
+        console.error("Firebase save profile error, saved locally:", err);
       }
     }
-    localStorage.setItem(LOCAL_USER_KEY, JSON.stringify(profile));
   },
 
   // --- PRAYER LOGS ---
   async getPrayers(userId: string): Promise<PrayerEntry[]> {
+    // Read local cache first
+    let localPrayers: PrayerEntry[] = [];
+    const local = localStorage.getItem(LOCAL_PRAYERS_KEY);
+    if (local) {
+      try {
+        localPrayers = JSON.parse(local) as PrayerEntry[];
+      } catch {}
+    }
+
     if (isRealFirebaseSessionForUser(userId)) {
       try {
         const q = query(
@@ -259,101 +420,116 @@ export const dataService = {
           where("userId", "==", userId)
         );
         const snap = await getDocs(q);
-        const list: PrayerEntry[] = [];
+        const remoteList: PrayerEntry[] = [];
         snap.forEach((docSnap) => {
-          list.push({ id: docSnap.id, ...docSnap.data() } as PrayerEntry);
+          remoteList.push({ id: docSnap.id, ...docSnap.data() } as PrayerEntry);
         });
-        // Sort descending by creation
-        return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+        // Merge remote and local so no locally created entries are omitted
+        const mergedMap = new Map<string, PrayerEntry>();
+        remoteList.forEach((p) => mergedMap.set(p.id, p));
+        localPrayers.filter((p) => p.userId === userId).forEach((p) => {
+          if (!mergedMap.has(p.id)) {
+            mergedMap.set(p.id, p);
+          }
+        });
+
+        const sorted = Array.from(mergedMap.values()).sort(
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
+
+        // Always update browser storage for offline/future visits
+        localStorage.setItem(LOCAL_PRAYERS_KEY, JSON.stringify(sorted));
+        return sorted;
       } catch (err: any) {
         if (err?.code === "permission-denied" || String(err).includes("permission")) {
           handleFirestoreError(err, OperationType.GET, "prayers");
         }
-        console.error("Firebase get prayers error, fallback:", err);
+        console.error("Firebase get prayers error, using local storage cache:", err);
       }
     }
 
-    // Local storage
-    const local = localStorage.getItem(LOCAL_PRAYERS_KEY);
-    if (local) {
-      try {
-        const list = JSON.parse(local) as PrayerEntry[];
-        return list
-          .filter((p) => p.userId === userId)
-          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-      } catch {}
-    }
-    return [];
+    // Local storage fallback for guest or offline
+    return localPrayers
+      .filter((p) => p.userId === userId || userId === "local-warrior-id")
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   },
 
   async addPrayer(prayer: Omit<PrayerEntry, "id">): Promise<PrayerEntry> {
-    const id = Date.now().toString() + Math.random().toString(36).substr(2, 5);
+    const id = "p_" + Date.now().toString() + "_" + Math.random().toString(36).substr(2, 5);
     const newPrayer: PrayerEntry = { ...prayer, id };
 
+    // Always update local storage first so it is immediately saved on device
+    const current = localStorage.getItem(LOCAL_PRAYERS_KEY);
+    const list = current ? (JSON.parse(current) as PrayerEntry[]) : [];
+    const updatedList = [newPrayer, ...list];
+    localStorage.setItem(LOCAL_PRAYERS_KEY, JSON.stringify(updatedList));
+
+    // Also sync to Firestore if user is authenticated with Google
     if (isRealFirebaseSessionForUser(prayer.userId)) {
       try {
         const prayerRef = doc(db, "prayers", id);
         await setDoc(prayerRef, newPrayer);
-        return newPrayer;
       } catch (err: any) {
         if (err?.code === "permission-denied" || String(err).includes("permission")) {
           handleFirestoreError(err, OperationType.CREATE, `prayers/${id}`);
         }
-        console.error("Firebase add prayer error, fallback:", err);
+        console.error("Firebase add prayer error (saved locally in browser):", err);
       }
     }
 
-    // Local storage
-    const current = localStorage.getItem(LOCAL_PRAYERS_KEY);
-    const list = current ? JSON.parse(current) as PrayerEntry[] : [];
-    list.push(newPrayer);
-    localStorage.setItem(LOCAL_PRAYERS_KEY, JSON.stringify(list));
     return newPrayer;
   },
 
   async updatePrayer(prayer: PrayerEntry): Promise<void> {
+    // Always update local storage
+    const current = localStorage.getItem(LOCAL_PRAYERS_KEY);
+    if (current) {
+      try {
+        const list = JSON.parse(current) as PrayerEntry[];
+        const index = list.findIndex((p) => p.id === prayer.id);
+        if (index !== -1) {
+          list[index] = prayer;
+          localStorage.setItem(LOCAL_PRAYERS_KEY, JSON.stringify(list));
+        }
+      } catch {}
+    }
+
+    // Also sync to Firestore if authenticated with Google
     if (isRealFirebaseSessionForUser(prayer.userId)) {
       try {
         const prayerRef = doc(db, "prayers", prayer.id);
         await setDoc(prayerRef, prayer, { merge: true });
-        return;
       } catch (err: any) {
         if (err?.code === "permission-denied" || String(err).includes("permission")) {
           handleFirestoreError(err, OperationType.UPDATE, `prayers/${prayer.id}`);
         }
-        console.error("Firebase update prayer error, fallback:", err);
-      }
-    }
-
-    const current = localStorage.getItem(LOCAL_PRAYERS_KEY);
-    if (current) {
-      const list = JSON.parse(current) as PrayerEntry[];
-      const index = list.findIndex((p) => p.id === prayer.id);
-      if (index !== -1) {
-        list[index] = prayer;
-        localStorage.setItem(LOCAL_PRAYERS_KEY, JSON.stringify(list));
+        console.error("Firebase update prayer error (saved locally in browser):", err);
       }
     }
   },
 
-  async deletePrayer(id: string): Promise<void> {
-    if (isRealFirebaseSessionForUser()) {
+  async deletePrayer(id: string, userId?: string): Promise<void> {
+    // Always update local storage
+    const current = localStorage.getItem(LOCAL_PRAYERS_KEY);
+    if (current) {
+      try {
+        const list = JSON.parse(current) as PrayerEntry[];
+        const filtered = list.filter((p) => p.id !== id);
+        localStorage.setItem(LOCAL_PRAYERS_KEY, JSON.stringify(filtered));
+      } catch {}
+    }
+
+    // Also sync deletion to Firestore
+    if (userId && isRealFirebaseSessionForUser(userId)) {
       try {
         await deleteDoc(doc(db, "prayers", id));
-        return;
       } catch (err: any) {
         if (err?.code === "permission-denied" || String(err).includes("permission")) {
           handleFirestoreError(err, OperationType.DELETE, `prayers/${id}`);
         }
-        console.error("Firebase delete prayer error, fallback:", err);
+        console.error("Firebase delete prayer error (deleted locally in browser):", err);
       }
-    }
-
-    const current = localStorage.getItem(LOCAL_PRAYERS_KEY);
-    if (current) {
-      const list = JSON.parse(current) as PrayerEntry[];
-      const filtered = list.filter((p) => p.id !== id);
-      localStorage.setItem(LOCAL_PRAYERS_KEY, JSON.stringify(filtered));
     }
   },
 

@@ -1,10 +1,12 @@
 {
-  "projectId": "remixed-project-id",
-  "appId": "remixed-app-id",
-  "apiKey": "remixed-api-key",
-  "authDomain": "remixed-auth-domain",
-  "firestoreDatabaseId": "remixed-firestore-database-id",
-  "storageBucket": "remixed-storage-bucket",
-  "messagingSenderId": "remixed-messaging-sender-id",
-  "measurementId": "remixed-measurement-id"
+  "projectId": "gen-lang-client-0058238397",
+  "appId": "1:470643306003:web:af7a08d74e40140d80d9e6",
+  "apiKey": "AIzaSyCX-M1Uar-DnXQCXFun_KnOO5HbrwrExD4",
+  "authDomain": "gen-lang-client-0058238397.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-remixprayerlife-7e954a18-00f7-43cb-a971-3f033f8b8337",
+  "storageBucket": "gen-lang-client-0058238397.firebasestorage.app",
+  "messagingSenderId": "470643306003",
+  "measurementId": "",
+  "oAuthClientId": "470643306003-fvkoh7g5pjj7jmo44g7auvhf93k5i0mq.apps.googleusercontent.com",
+  "recaptchaSiteKey": ""
 }
