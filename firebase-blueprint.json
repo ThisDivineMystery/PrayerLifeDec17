@@ -5,14 +5,16 @@
       "description": "Represents a user account and settings",
       "type": "object",
       "properties": {
+        "uid": {
+          "type": "string"
+        },
         "email": {
           "type": "string"
         },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
         "displayName": {
+          "type": "string"
+        },
+        "photoURL": {
           "type": "string"
         },
         "prayerPreferences": {
@@ -31,13 +33,16 @@
           "type": "array"
         }
       },
-      "required": ["email", "createdAt"]
+      "required": ["uid", "email", "displayName", "streakCount", "level"]
     },
     "PrayerEntry": {
       "title": "PrayerEntry",
       "description": "A daily prayer log entry",
       "type": "object",
       "properties": {
+        "id": {
+          "type": "string"
+        },
         "userId": {
           "type": "string"
         },
@@ -67,13 +72,16 @@
           "type": "boolean"
         }
       },
-      "required": ["userId", "createdAt", "content"]
+      "required": ["id", "userId", "createdAt", "title", "content", "isAnswered"]
     },
     "CommunityPost": {
       "title": "CommunityPost",
       "description": "A shared prayer post in the community",
       "type": "object",
       "properties": {
+        "id": {
+          "type": "string"
+        },
         "userId": {
           "type": "string"
         },
@@ -97,7 +105,7 @@
           "type": "array"
         }
       },
-      "required": ["userId", "authorName", "createdAt", "content"]
+      "required": ["id", "userId", "authorName", "createdAt", "content", "prayersCount", "prayedUsers"]
     }
   },
   "firestore": {

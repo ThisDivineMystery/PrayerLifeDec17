@@ -114,6 +114,30 @@ Please return your response in JSON format matching this schema:
     }
   });
 
+  // In-memory persistent user data cloud cache
+  const userDataStore = new Map<string, { profile: any; prayers: any[] }>();
+
+  app.get("/api/user-data/:uid", (req, res) => {
+    const { uid } = req.params;
+    const data = userDataStore.get(uid);
+    if (!data) {
+      return res.status(404).json({ error: "User not found" });
+    }
+    return res.json(data);
+  });
+
+  app.post("/api/user-data/:uid", (req, res) => {
+    const { uid } = req.params;
+    const { profile, prayers } = req.body;
+    const existing = userDataStore.get(uid) || { profile: null, prayers: [] };
+    const updated = {
+      profile: profile ? { ...existing.profile, ...profile } : existing.profile,
+      prayers: prayers !== undefined ? prayers : existing.prayers
+    };
+    userDataStore.set(uid, updated);
+    return res.json({ success: true, savedPrayers: updated.prayers?.length || 0 });
+  });
+
   // Configure Vite or Static Serve
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
