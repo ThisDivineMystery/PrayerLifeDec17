@@ -14,11 +14,8 @@ import {
   getDoc, 
   getDocs, 
   collection, 
-  query, 
-  where, 
-  deleteDoc, 
-  onSnapshot,
-  getDocFromServer
+  deleteDoc,
+  onSnapshot
 } from "firebase/firestore";
 import firebaseConfig from "../firebase-applet-config.json";
 
@@ -37,22 +34,10 @@ export const auth = getAuth(app);
 export const provider = new GoogleAuthProvider();
 provider.setCustomParameters({ prompt: 'select_account' });
 
-// Test connection on startup as mandated by Firestore specs
-async function testConnection() {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.warn("[Firebase] Offline client notice:", error.message);
-    }
-  }
-}
-testConnection();
-
 export { isRealConfig };
 
 // ==========================================
-// MODELS & ERROR TYPES
+// MODELS
 // ==========================================
 
 export interface UserProfile {
@@ -86,120 +71,34 @@ export interface PrayerEntry {
   isShared: boolean;
 }
 
-export interface CommunityPost {
-  id: string;
-  userId: string;
-  authorName: string;
-  authorAvatarColor: string;
-  content: string;
-  createdAt: string;
-  prayersCount: number;
-  prayedUsers: string[];
-}
-
-export enum OperationType {
-  CREATE = 'create',
-  UPDATE = 'update',
-  DELETE = 'delete',
-  LIST = 'list',
-  GET = 'get',
-  WRITE = 'write',
-}
-
-export interface FirestoreErrorInfo {
-  error: string;
-  operationType: OperationType;
-  path: string | null;
-  authInfo: {
-    userId?: string | null;
-    email?: string | null;
-    emailVerified?: boolean | null;
-    isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
-  };
-}
-
-export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): FirestoreErrorInfo {
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth?.currentUser?.uid,
-      email: auth?.currentUser?.email,
-      emailVerified: auth?.currentUser?.emailVerified,
-      isAnonymous: auth?.currentUser?.isAnonymous,
-      tenantId: auth?.currentUser?.tenantId,
-      providerInfo: auth?.currentUser?.providerData?.map((p: any) => ({
-        providerId: p.providerId,
-        email: p.email,
-      })) || []
-    },
-    operationType,
-    path
-  };
-  console.warn('[Firebase Diagnostic]', JSON.stringify(errInfo, null, 2));
-  return errInfo;
-}
-
-// Default profile generator - features enabled by default so the app is NEVER blank!
-export const DEFAULT_PROFILE = (uid: string, email: string, name: string, photoURL?: string): UserProfile => ({
-  uid: uid || "devoted-daughter",
-  email: email || "daughter@faith.com",
-  displayName: name && name !== "Believer" && name !== "Guest Seeker" ? name : "Daughter of Grace",
-  photoURL: photoURL || "",
-  streakCount: 1,
-  lastPrayerDate: new Date().toISOString().split("T")[0],
+// Default profile generator
+export const DEFAULT_PROFILE = (uid = "guest-user", email = "", name = "Devoted Seeker"): UserProfile => ({
+  uid,
+  email,
+  displayName: name,
+  streakCount: 0,
+  lastPrayerDate: null,
   level: "PrayerLife Foundation",
-  unlockedBadges: ["first_prayer"],
+  unlockedBadges: [],
   prayerPreferences: {
     reminderTime: "08:00",
-    focusAreas: ["healing", "peace"],
-    isPlanQuizCompleted: true, // true by default so all features render immediately
+    focusAreas: ["healing"],
+    isPlanQuizCompleted: true,
     planType: "Healing & Grace Plan",
     completedSteps: [0]
   }
 });
 
-// Seed prayers so newly opened app features are never empty or blank
-const INITIAL_SEED_PRAYERS = (userId: string): PrayerEntry[] => [
-  {
-    id: "seed-prayer-1",
-    userId,
-    title: "Strength and Peace for Today",
-    content: "Father, I bring my heart before You today. Quiet any worries and fill my day with Your peace, joy, and guidance. Show me Your love in every moment.",
-    isAnswered: false,
-    answeredAt: null,
-    createdAt: new Date().toISOString(),
-    isShared: false
-  },
-  {
-    id: "seed-prayer-2",
-    userId,
-    title: "Thank You for Answered Prayers",
-    content: "Praising God today for His unfailing faithfulness and constant presence with my family. Thank You for hearing every prayer.",
-    isAnswered: true,
-    answeredAt: new Date(Date.now() - 3600000 * 24).toISOString(),
-    createdAt: new Date(Date.now() - 3600000 * 48).toISOString(),
-    isShared: false
-  }
-];
+// Storage keys for guest usage
+export const GUEST_USER_KEY = "prayerlife_guest_profile";
+export const GUEST_PRAYERS_KEY = "prayerlife_guest_prayers";
 
-// Storage keys
-export const LOCAL_USER_KEY = "prayerlife_user";
-export const LOCAL_PRAYERS_KEY = "prayerlife_prayers";
-export const LOCAL_COMMUNITY_KEY = "prayerlife_community";
-
-export const isRealFirebaseSessionForUser = (uid?: string): boolean => {
-  if (!isRealConfig || !db || !auth) return false;
-  if (!uid || uid === "local-warrior-id" || uid.startsWith("guest_")) return false;
-  return !!auth.currentUser && auth.currentUser.uid === uid;
-};
+// Legacy keys for migration support
+export const LEGACY_USER_KEY = "prayerlife_user";
+export const LEGACY_PRAYERS_KEY = "prayerlife_prayers";
 
 // ==========================================
-// UNIFIED DATA SERVICE (FIRESTORE + SERVER + LOCAL)
+// PRIVATE CLOUD & LOCAL DATA SERVICE
 // ==========================================
 
 export const dataService = {
@@ -212,412 +111,310 @@ export const dataService = {
     return auth?.currentUser || null;
   },
 
-  // --- AUTHENTICATION METHODS ---
-  async loginWithGoogle(): Promise<{ user: User; profile: UserProfile }> {
+  // --- PHASE 1: GOOGLE SIGN-IN & OUT ---
+  async signInWithGoogle(): Promise<{ user: User }> {
     try {
       const result = await signInWithPopup(auth, provider);
-      const user = result.user;
-      
-      // Migrate any guest prayers and preferences created before login
-      const profile = await this.migrateGuestDataToUser(
-        user.uid,
-        user.email || "",
-        user.displayName || "Prayer Warrior",
-        user.photoURL || undefined
-      );
-
-      return { user, profile };
+      return { user: result.user };
     } catch (err: any) {
-      console.error("[Auth] Google Sign-In error:", err);
+      console.warn("[Auth] Google Sign-in result:", err);
       throw err;
     }
   },
 
-  async mockLogin(): Promise<{ user: any; profile: UserProfile }> {
-    const cachedUserRaw = localStorage.getItem(LOCAL_USER_KEY);
-    let guestUid = "local-warrior-id";
-    let guestName = "Daughter of Grace";
-    let guestEmail = "daughter@faith.com";
-
-    if (cachedUserRaw) {
-      try {
-        const parsed = JSON.parse(cachedUserRaw);
-        if (parsed.uid) guestUid = parsed.uid;
-        if (parsed.displayName) guestName = parsed.displayName;
-        if (parsed.email) guestEmail = parsed.email;
-      } catch {}
-    }
-
-    const mockUser = {
-      uid: guestUid,
-      email: guestEmail,
-      displayName: guestName,
-      isAnonymous: true
-    };
-    
-    const profile = await this.getOrCreateProfile(mockUser.uid, mockUser.email, mockUser.displayName);
-    return { user: mockUser, profile };
-  },
-
-  async logout(): Promise<void> {
+  async signOutUser(): Promise<void> {
     try {
       if (auth) {
         await signOut(auth);
       }
     } catch (err) {
-      console.error("[Auth] Logout error:", err);
+      console.error("[Auth] Sign out error:", err);
     }
   },
 
-  // --- PROFILE METHODS (GUARANTEED RETURN) ---
-  async getOrCreateProfile(uid: string, email: string, name: string, photoURL?: string): Promise<UserProfile> {
-    const userStorageKey = `prayerlife_user_${uid}`;
+  // --- PHASE 2: PRIVATE FIRESTORE SUBCOLLECTION ACCESS (users/{uid}/*) ---
 
-    // 1. Try reading from Firestore if user has active Google session
-    if (isRealFirebaseSessionForUser(uid)) {
-      try {
-        const userRef = doc(db, "users", uid);
-        const userSnap = await getDoc(userRef);
-        if (userSnap.exists()) {
-          const remoteData = userSnap.data() as Partial<UserProfile>;
-          const fullProfile: UserProfile = {
-            ...DEFAULT_PROFILE(uid, email, name, photoURL),
-            ...remoteData,
-            uid,
-            displayName: name || remoteData.displayName || "Prayer Warrior",
-            photoURL: photoURL || remoteData.photoURL || ""
-          };
-          localStorage.setItem(userStorageKey, JSON.stringify(fullProfile));
-          localStorage.setItem(LOCAL_USER_KEY, JSON.stringify(fullProfile));
-          return fullProfile;
-        } else {
-          const newProfile = DEFAULT_PROFILE(uid, email, name, photoURL);
-          try {
-            await setDoc(userRef, newProfile);
-          } catch (e) {
-            handleFirestoreError(e, OperationType.WRITE, `users/${uid}`);
-          }
-          localStorage.setItem(userStorageKey, JSON.stringify(newProfile));
-          localStorage.setItem(LOCAL_USER_KEY, JSON.stringify(newProfile));
-          return newProfile;
-        }
-      } catch (err: any) {
-        handleFirestoreError(err, OperationType.GET, `users/${uid}`);
-        console.warn("[Firestore] Falling back to local/server profile:", err?.message || err);
-      }
-    }
-
-    // 2. Try Server persistence cache
+  // 1. prayers: users/{uid}/prayers/{prayerId}
+  async getCloudPrayers(uid: string): Promise<PrayerEntry[]> {
     try {
-      const sRes = await fetch(`/api/user-data/${encodeURIComponent(uid)}`);
-      if (sRes.ok) {
-        const serverData = await sRes.json();
-        if (serverData?.profile) {
-          const serverProfile: UserProfile = {
-            ...DEFAULT_PROFILE(uid, email, name, photoURL),
-            ...serverData.profile,
-            uid
-          };
-          localStorage.setItem(userStorageKey, JSON.stringify(serverProfile));
-          return serverProfile;
-        }
-      }
-    } catch {}
-
-    // 3. LocalStorage Fallback (Never returns null!)
-    const local = localStorage.getItem(userStorageKey) || localStorage.getItem(LOCAL_USER_KEY);
-    if (local) {
-      try {
-        const parsed = JSON.parse(local) as UserProfile;
-        return {
-          ...DEFAULT_PROFILE(uid, email, name, photoURL),
-          ...parsed,
-          uid,
-          displayName: name || parsed.displayName || "Prayer Warrior",
-          email: email || parsed.email || "daughter@faith.com",
-          photoURL: photoURL || parsed.photoURL || ""
-        };
-      } catch {}
-    }
-
-    const fallback = DEFAULT_PROFILE(uid, email, name, photoURL);
-    localStorage.setItem(userStorageKey, JSON.stringify(fallback));
-    localStorage.setItem(LOCAL_USER_KEY, JSON.stringify(fallback));
-    return fallback;
-  },
-
-  async saveProfile(profile: UserProfile): Promise<void> {
-    const userStorageKey = `prayerlife_user_${profile.uid}`;
-    localStorage.setItem(userStorageKey, JSON.stringify(profile));
-    localStorage.setItem(LOCAL_USER_KEY, JSON.stringify(profile));
-
-    // Try saving to server cache
-    fetch(`/api/user-data/${encodeURIComponent(profile.uid)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ profile })
-    }).catch(() => {});
-
-    // Try saving to Firestore
-    if (isRealFirebaseSessionForUser(profile.uid)) {
-      try {
-        const userRef = doc(db, "users", profile.uid);
-        await setDoc(userRef, profile, { merge: true });
-      } catch (err: any) {
-        handleFirestoreError(err, OperationType.WRITE, `users/${profile.uid}`);
-      }
-    }
-  },
-
-  // --- PRAYER ENTRIES & CLOUD SYNC ---
-  async getPrayers(userId: string): Promise<PrayerEntry[]> {
-    const prayersStorageKey = `prayerlife_prayers_${userId}`;
-
-    // 1. Try Firestore if user is authenticated with Google
-    if (isRealFirebaseSessionForUser(userId)) {
-      try {
-        const q = query(collection(db, "prayers"), where("userId", "==", userId));
-        const snap = await getDocs(q);
-        const list: PrayerEntry[] = [];
-        snap.forEach((docSnap) => {
-          list.push({ id: docSnap.id, ...docSnap.data() } as PrayerEntry);
-        });
-        if (list.length > 0) {
-          localStorage.setItem(prayersStorageKey, JSON.stringify(list));
-          return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-        }
-      } catch (err: any) {
-        handleFirestoreError(err, OperationType.GET, "prayers");
-      }
-    }
-
-    // 2. Try Server persistence cache
-    try {
-      const sRes = await fetch(`/api/user-data/${encodeURIComponent(userId)}`);
-      if (sRes.ok) {
-        const serverData = await sRes.json();
-        if (Array.isArray(serverData?.prayers) && serverData.prayers.length > 0) {
-          localStorage.setItem(prayersStorageKey, JSON.stringify(serverData.prayers));
-          return serverData.prayers.sort((a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-        }
-      }
-    } catch {}
-
-    // 3. User-scoped LocalStorage
-    const userLocal = localStorage.getItem(prayersStorageKey);
-    if (userLocal) {
-      try {
-        const list = JSON.parse(userLocal) as PrayerEntry[];
-        if (list.length > 0) {
-          return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-        }
-      } catch {}
-    }
-
-    // 4. Global LocalStorage
-    const globalLocal = localStorage.getItem(LOCAL_PRAYERS_KEY);
-    if (globalLocal) {
-      try {
-        const list = JSON.parse(globalLocal) as PrayerEntry[];
-        if (list.length > 0) {
-          return list
-            .filter((p) => p.userId === userId || p.userId === "local-warrior-id")
-            .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-        }
-      } catch {}
-    }
-
-    // 5. Seed prayers so features are never blank on initial launch
-    const initialSeed = INITIAL_SEED_PRAYERS(userId);
-    localStorage.setItem(prayersStorageKey, JSON.stringify(initialSeed));
-    localStorage.setItem(LOCAL_PRAYERS_KEY, JSON.stringify(initialSeed));
-    return initialSeed;
-  },
-
-  subscribeToPrayers(userId: string, onUpdate: (prayers: PrayerEntry[]) => void, onError?: (err: any) => void) {
-    if (!isRealFirebaseSessionForUser(userId)) {
-      this.getPrayers(userId).then(onUpdate).catch(onError);
-      return () => {};
-    }
-
-    try {
-      const q = query(collection(db, "prayers"), where("userId", "==", userId));
-      return onSnapshot(
-        q,
-        (snapshot) => {
-          const list: PrayerEntry[] = [];
-          snapshot.forEach((docSnap) => {
-            list.push({ id: docSnap.id, ...docSnap.data() } as PrayerEntry);
-          });
-          if (list.length > 0) {
-            list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-            localStorage.setItem(`prayerlife_prayers_${userId}`, JSON.stringify(list));
-            onUpdate(list);
-          } else {
-            this.getPrayers(userId).then(onUpdate);
-          }
-        },
-        (error) => {
-          handleFirestoreError(error, OperationType.LIST, "prayers");
-          // Resilient fallback: load from local cache so UI is never blank
-          this.getPrayers(userId).then(onUpdate);
-        }
-      );
-    } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, "prayers");
-      this.getPrayers(userId).then(onUpdate);
-      return () => {};
-    }
-  },
-
-  async addPrayer(prayer: Omit<PrayerEntry, "id">): Promise<PrayerEntry> {
-    const id = "pray_" + Date.now().toString() + "_" + Math.random().toString(36).substring(2, 7);
-    const newPrayer: PrayerEntry = { ...prayer, id };
-
-    // 1. Update local storage immediately for zero-latency UX
-    const prayersStorageKey = `prayerlife_prayers_${prayer.userId}`;
-    const current = localStorage.getItem(prayersStorageKey) || localStorage.getItem(LOCAL_PRAYERS_KEY);
-    const list = current ? (JSON.parse(current) as PrayerEntry[]) : [];
-    list.unshift(newPrayer);
-    localStorage.setItem(prayersStorageKey, JSON.stringify(list));
-    localStorage.setItem(LOCAL_PRAYERS_KEY, JSON.stringify(list));
-
-    // 2. Sync to server backup
-    fetch(`/api/user-data/${encodeURIComponent(prayer.userId)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prayers: list })
-    }).catch(() => {});
-
-    // 3. Write to Firestore
-    if (isRealFirebaseSessionForUser(prayer.userId)) {
-      try {
-        const prayerRef = doc(db, "prayers", id);
-        await setDoc(prayerRef, newPrayer);
-      } catch (err: any) {
-        handleFirestoreError(err, OperationType.CREATE, `prayers/${id}`);
-      }
-    }
-
-    return newPrayer;
-  },
-
-  async updatePrayer(prayer: PrayerEntry): Promise<void> {
-    const prayersStorageKey = `prayerlife_prayers_${prayer.userId}`;
-    const current = localStorage.getItem(prayersStorageKey) || localStorage.getItem(LOCAL_PRAYERS_KEY);
-    let list: PrayerEntry[] = [];
-    if (current) {
-      list = JSON.parse(current) as PrayerEntry[];
-      const index = list.findIndex((p) => p.id === prayer.id);
-      if (index !== -1) {
-        list[index] = prayer;
-      } else {
-        list.unshift(prayer);
-      }
-    } else {
-      list = [prayer];
-    }
-    localStorage.setItem(prayersStorageKey, JSON.stringify(list));
-    localStorage.setItem(LOCAL_PRAYERS_KEY, JSON.stringify(list));
-
-    // Sync to server backup
-    fetch(`/api/user-data/${encodeURIComponent(prayer.userId)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prayers: list })
-    }).catch(() => {});
-
-    // Sync to Firestore
-    if (isRealFirebaseSessionForUser(prayer.userId)) {
-      try {
-        const prayerRef = doc(db, "prayers", prayer.id);
-        await setDoc(prayerRef, prayer, { merge: true });
-      } catch (err: any) {
-        handleFirestoreError(err, OperationType.UPDATE, `prayers/${prayer.id}`);
-      }
-    }
-  },
-
-  async deletePrayer(id: string, userId?: string): Promise<void> {
-    const uid = userId || "local-warrior-id";
-    const prayersStorageKey = `prayerlife_prayers_${uid}`;
-    const current = localStorage.getItem(prayersStorageKey) || localStorage.getItem(LOCAL_PRAYERS_KEY);
-    if (current) {
-      const list = JSON.parse(current) as PrayerEntry[];
-      const filtered = list.filter((p) => p.id !== id);
-      localStorage.setItem(prayersStorageKey, JSON.stringify(filtered));
-      localStorage.setItem(LOCAL_PRAYERS_KEY, JSON.stringify(filtered));
-
-      fetch(`/api/user-data/${encodeURIComponent(uid)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prayers: filtered })
-      }).catch(() => {});
-    }
-
-    if (isRealFirebaseSessionForUser(userId)) {
-      try {
-        await deleteDoc(doc(db, "prayers", id));
-      } catch (err: any) {
-        handleFirestoreError(err, OperationType.DELETE, `prayers/${id}`);
-      }
-    }
-  },
-
-  // --- SEAMLESS GUEST-TO-CLOUD MIGRATION ---
-  async migrateGuestDataToUser(newUserUid: string, email: string, name: string, photoURL?: string): Promise<UserProfile> {
-    const profile = await this.getOrCreateProfile(newUserUid, email, name, photoURL);
-
-    try {
-      // Collect all local guest prayers
-      const guestStorageKey = `prayerlife_prayers_local-warrior-id`;
-      const globalRaw = localStorage.getItem(LOCAL_PRAYERS_KEY);
-      const guestRaw = localStorage.getItem(guestStorageKey);
-      
-      const combined: PrayerEntry[] = [];
-      if (globalRaw) {
-        try { combined.push(...JSON.parse(globalRaw)); } catch {}
-      }
-      if (guestRaw) {
-        try { combined.push(...JSON.parse(guestRaw)); } catch {}
-      }
-
-      // Filter and deduplicate
-      const uniquePrayersMap = new Map<string, PrayerEntry>();
-      combined.forEach((p) => {
-        if (!uniquePrayersMap.has(p.id)) {
-          uniquePrayersMap.set(p.id, { ...p, userId: newUserUid });
-        }
+      const prayersCol = collection(db, "users", uid, "prayers");
+      const snap = await getDocs(prayersCol);
+      const list: PrayerEntry[] = [];
+      snap.forEach((docSnap) => {
+        list.push({ id: docSnap.id, ...docSnap.data() } as PrayerEntry);
       });
+      return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    } catch (err) {
+      console.warn("[Firestore] Read prayers error, falling back to local cache:", err);
+      const backup = localStorage.getItem(`prayerlife_cloud_backup_prayers_${uid}`);
+      return backup ? JSON.parse(backup) : [];
+    }
+  },
 
-      const migratedList = Array.from(uniquePrayersMap.values());
-      if (migratedList.length > 0) {
-        localStorage.setItem(`prayerlife_prayers_${newUserUid}`, JSON.stringify(migratedList));
-        localStorage.setItem(LOCAL_PRAYERS_KEY, JSON.stringify(migratedList));
+  async saveCloudPrayer(uid: string, prayer: PrayerEntry): Promise<void> {
+    try {
+      const prayerDoc = doc(db, "users", uid, "prayers", prayer.id);
+      await setDoc(prayerDoc, prayer, { merge: true });
+    } catch (err) {
+      console.warn("[Firestore] Save prayer error:", err);
+    }
+    // Update local backup
+    this.updateLocalCloudPrayerBackup(uid, prayer);
+  },
 
-        // Push to server backup
-        fetch(`/api/user-data/${encodeURIComponent(newUserUid)}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ profile, prayers: migratedList })
-        }).catch(() => {});
+  async deleteCloudPrayer(uid: string, prayerId: string): Promise<void> {
+    try {
+      const prayerDoc = doc(db, "users", uid, "prayers", prayerId);
+      await deleteDoc(prayerDoc);
+    } catch (err) {
+      console.warn("[Firestore] Delete prayer error:", err);
+    }
+    // Update local backup
+    const backupKey = `prayerlife_cloud_backup_prayers_${uid}`;
+    const raw = localStorage.getItem(backupKey);
+    if (raw) {
+      const list = JSON.parse(raw) as PrayerEntry[];
+      localStorage.setItem(backupKey, JSON.stringify(list.filter(p => p.id !== prayerId)));
+    }
+  },
 
-        // Push to Firestore
-        if (isRealConfig && db) {
-          for (const prayer of migratedList) {
-            try {
-              const prayerRef = doc(db, "prayers", prayer.id);
-              await setDoc(prayerRef, prayer, { merge: true });
-            } catch (e) {
-              handleFirestoreError(e, OperationType.WRITE, `prayers/${prayer.id}`);
-            }
-          }
-        }
+  updateLocalCloudPrayerBackup(uid: string, prayer: PrayerEntry) {
+    const backupKey = `prayerlife_cloud_backup_prayers_${uid}`;
+    const raw = localStorage.getItem(backupKey);
+    let list: PrayerEntry[] = raw ? JSON.parse(raw) : [];
+    const idx = list.findIndex(p => p.id === prayer.id);
+    if (idx >= 0) {
+      list[idx] = prayer;
+    } else {
+      list.unshift(prayer);
+    }
+    localStorage.setItem(backupKey, JSON.stringify(list));
+  },
+
+  // 2. progress: users/{uid}/progress/main
+  async getCloudProgress(uid: string): Promise<{ streakCount: number; lastPrayerDate: string | null; level: UserProfile["level"] } | null> {
+    try {
+      const docRef = doc(db, "users", uid, "progress", "main");
+      const snap = await getDoc(docRef);
+      if (snap.exists()) {
+        return snap.data() as any;
       }
-    } catch (e) {
-      console.warn("[Migration] Guest migration note:", e);
+    } catch (err) {
+      console.warn("[Firestore] Read progress error:", err);
+    }
+    return null;
+  },
+
+  async saveCloudProgress(uid: string, streakCount: number, lastPrayerDate: string | null, level: UserProfile["level"]): Promise<void> {
+    try {
+      const docRef = doc(db, "users", uid, "progress", "main");
+      await setDoc(docRef, { streakCount, lastPrayerDate, level }, { merge: true });
+    } catch (err) {
+      console.warn("[Firestore] Save progress error:", err);
+    }
+  },
+
+  // 3. milestones: users/{uid}/milestones/{milestoneId}
+  async getCloudMilestones(uid: string): Promise<string[]> {
+    try {
+      const colRef = collection(db, "users", uid, "milestones");
+      const snap = await getDocs(colRef);
+      const badges: string[] = [];
+      snap.forEach((d) => badges.push(d.id));
+      return badges;
+    } catch (err) {
+      console.warn("[Firestore] Read milestones error:", err);
+    }
+    return [];
+  },
+
+  async saveCloudMilestone(uid: string, milestoneId: string): Promise<void> {
+    try {
+      const docRef = doc(db, "users", uid, "milestones", milestoneId);
+      await setDoc(docRef, { id: milestoneId, unlockedAt: new Date().toISOString() }, { merge: true });
+    } catch (err) {
+      console.warn("[Firestore] Save milestone error:", err);
+    }
+  },
+
+  // 4. settings: users/{uid}/settings/main
+  async getCloudSettings(uid: string): Promise<Partial<UserProfile["prayerPreferences"] & { displayName: string; email: string }> | null> {
+    try {
+      const docRef = doc(db, "users", uid, "settings", "main");
+      const snap = await getDoc(docRef);
+      if (snap.exists()) {
+        return snap.data() as any;
+      }
+    } catch (err) {
+      console.warn("[Firestore] Read settings error:", err);
+    }
+    return null;
+  },
+
+  async saveCloudSettings(uid: string, settings: any): Promise<void> {
+    try {
+      const docRef = doc(db, "users", uid, "settings", "main");
+      await setDoc(docRef, settings, { merge: true });
+    } catch (err) {
+      console.warn("[Firestore] Save settings error:", err);
+    }
+  },
+
+  // Combined Cloud Profile (loads progress, milestones, and settings into one UserProfile)
+  async loadFullCloudProfile(user: User): Promise<UserProfile> {
+    const defaultProf = DEFAULT_PROFILE(user.uid, user.email || "", user.displayName || "Devoted Seeker");
+    defaultProf.photoURL = user.photoURL || "";
+
+    const [progress, milestones, settings] = await Promise.all([
+      this.getCloudProgress(user.uid),
+      this.getCloudMilestones(user.uid),
+      this.getCloudSettings(user.uid)
+    ]);
+
+    const fullProfile: UserProfile = {
+      uid: user.uid,
+      email: user.email || "",
+      displayName: settings?.displayName || user.displayName || defaultProf.displayName,
+      photoURL: user.photoURL || "",
+      streakCount: progress?.streakCount !== undefined ? progress.streakCount : defaultProf.streakCount,
+      lastPrayerDate: progress?.lastPrayerDate !== undefined ? progress.lastPrayerDate : defaultProf.lastPrayerDate,
+      level: progress?.level || defaultProf.level,
+      unlockedBadges: milestones.length > 0 ? milestones : defaultProf.unlockedBadges,
+      prayerPreferences: {
+        reminderTime: settings?.reminderTime || defaultProf.prayerPreferences.reminderTime,
+        focusAreas: settings?.focusAreas || defaultProf.prayerPreferences.focusAreas,
+        isPlanQuizCompleted: settings?.isPlanQuizCompleted !== undefined ? settings.isPlanQuizCompleted : true,
+        planType: settings?.planType || defaultProf.prayerPreferences.planType,
+        completedSteps: settings?.completedSteps || defaultProf.prayerPreferences.completedSteps
+      }
+    };
+
+    // Save as local backup
+    localStorage.setItem(`prayerlife_cloud_backup_profile_${user.uid}`, JSON.stringify(fullProfile));
+    return fullProfile;
+  },
+
+  async saveFullCloudProfile(profile: UserProfile): Promise<void> {
+    // 1. Save progress to users/{uid}/progress/main
+    await this.saveCloudProgress(
+      profile.uid,
+      profile.streakCount,
+      profile.lastPrayerDate,
+      profile.level
+    );
+
+    // 2. Save settings to users/{uid}/settings/main
+    await this.saveCloudSettings(profile.uid, {
+      displayName: profile.displayName,
+      email: profile.email,
+      reminderTime: profile.prayerPreferences.reminderTime,
+      focusAreas: profile.prayerPreferences.focusAreas,
+      planType: profile.prayerPreferences.planType,
+      completedSteps: profile.prayerPreferences.completedSteps || [],
+      isPlanQuizCompleted: profile.prayerPreferences.isPlanQuizCompleted
+    });
+
+    // 3. Save any unlocked milestones
+    if (profile.unlockedBadges && profile.unlockedBadges.length > 0) {
+      for (const badge of profile.unlockedBadges) {
+        await this.saveCloudMilestone(profile.uid, badge);
+      }
     }
 
-    return profile;
+    // Keep local backup
+    localStorage.setItem(`prayerlife_cloud_backup_profile_${profile.uid}`, JSON.stringify(profile));
+  },
+
+  // --- GUEST STORAGE (LOCAL-ONLY) ---
+  getGuestPrayers(): PrayerEntry[] {
+    const raw = localStorage.getItem(GUEST_PRAYERS_KEY) || localStorage.getItem(LEGACY_PRAYERS_KEY);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      } catch {}
+    }
+    return [];
+  },
+
+  saveGuestPrayers(prayers: PrayerEntry[]): void {
+    localStorage.setItem(GUEST_PRAYERS_KEY, JSON.stringify(prayers));
+    localStorage.setItem(LEGACY_PRAYERS_KEY, JSON.stringify(prayers));
+  },
+
+  getGuestProfile(): UserProfile {
+    const raw = localStorage.getItem(GUEST_USER_KEY) || localStorage.getItem(LEGACY_USER_KEY);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          return {
+            ...DEFAULT_PROFILE("guest-user", "", "Devoted Seeker"),
+            ...parsed,
+            uid: "guest-user"
+          };
+        }
+      } catch {}
+    }
+    const fresh = DEFAULT_PROFILE("guest-user", "", "Devoted Seeker");
+    this.saveGuestProfile(fresh);
+    return fresh;
+  },
+
+  saveGuestProfile(profile: UserProfile): void {
+    const guestData = { ...profile, uid: "guest-user" };
+    localStorage.setItem(GUEST_USER_KEY, JSON.stringify(guestData));
+    localStorage.setItem(LEGACY_USER_KEY, JSON.stringify(guestData));
+  },
+
+  // --- PHASE 3: CHECK & PERFORM LOCAL-TO-CLOUD MIGRATION ---
+  hasLocalDataToMigrate(): boolean {
+    const prayers = this.getGuestPrayers();
+    if (prayers.length > 0) return true;
+    const profile = this.getGuestProfile();
+    if (profile.streakCount > 0 || (profile.unlockedBadges && profile.unlockedBadges.length > 0)) {
+      return true;
+    }
+    return false;
+  },
+
+  async migrateLocalDataToCloud(uid: string): Promise<void> {
+    const localPrayers = this.getGuestPrayers();
+    const localProfile = this.getGuestProfile();
+
+    // 1. Upload local prayers to users/{uid}/prayers/{prayerId}
+    for (const prayer of localPrayers) {
+      const privatePrayer: PrayerEntry = {
+        ...prayer,
+        userId: uid
+      };
+      await this.saveCloudPrayer(uid, privatePrayer);
+    }
+
+    // 2. Upload local progress to users/{uid}/progress/main
+    await this.saveCloudProgress(
+      uid,
+      localProfile.streakCount,
+      localProfile.lastPrayerDate,
+      localProfile.level
+    );
+
+    // 3. Upload local milestones to users/{uid}/milestones/{milestoneId}
+    if (localProfile.unlockedBadges && localProfile.unlockedBadges.length > 0) {
+      for (const badge of localProfile.unlockedBadges) {
+        await this.saveCloudMilestone(uid, badge);
+      }
+    }
+
+    // 4. Upload local settings to users/{uid}/settings/main
+    await this.saveCloudSettings(uid, {
+      displayName: localProfile.displayName,
+      email: localProfile.email,
+      reminderTime: localProfile.prayerPreferences.reminderTime,
+      focusAreas: localProfile.prayerPreferences.focusAreas,
+      planType: localProfile.prayerPreferences.planType,
+      completedSteps: localProfile.prayerPreferences.completedSteps || [],
+      isPlanQuizCompleted: localProfile.prayerPreferences.isPlanQuizCompleted
+    });
   }
 };

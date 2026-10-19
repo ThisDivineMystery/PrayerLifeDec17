@@ -1,125 +1,76 @@
 {
   "entities": {
-    "UserProfile": {
-      "title": "UserProfile",
-      "description": "Represents a user account and settings",
-      "type": "object",
-      "properties": {
-        "uid": {
-          "type": "string"
-        },
-        "email": {
-          "type": "string"
-        },
-        "displayName": {
-          "type": "string"
-        },
-        "photoURL": {
-          "type": "string"
-        },
-        "prayerPreferences": {
-          "type": "object"
-        },
-        "streakCount": {
-          "type": "integer"
-        },
-        "lastPrayerDate": {
-          "type": "string"
-        },
-        "level": {
-          "type": "string"
-        },
-        "unlockedBadges": {
-          "type": "array"
-        }
-      },
-      "required": ["uid", "email", "displayName", "streakCount", "level"]
-    },
     "PrayerEntry": {
       "title": "PrayerEntry",
-      "description": "A daily prayer log entry",
+      "description": "A private prayer entry",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string"
-        },
-        "userId": {
-          "type": "string"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "content": {
-          "type": "string"
-        },
-        "title": {
-          "type": "string"
-        },
-        "isAnswered": {
-          "type": "boolean"
-        },
-        "answeredAt": {
-          "type": "string"
-        },
-        "specificityPrompt": {
-          "type": "string"
-        },
-        "aiSuggestions": {
-          "type": "string"
-        },
-        "isShared": {
-          "type": "boolean"
-        }
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "content": { "type": "string" },
+        "isAnswered": { "type": "boolean" },
+        "answeredAt": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "specificityPrompt": { "type": "string" },
+        "aiSuggestions": { "type": "string" },
+        "isShared": { "type": "boolean" }
       },
-      "required": ["id", "userId", "createdAt", "title", "content", "isAnswered"]
+      "required": ["id", "title", "content", "isAnswered", "createdAt"]
     },
-    "CommunityPost": {
-      "title": "CommunityPost",
-      "description": "A shared prayer post in the community",
+    "UserProgress": {
+      "title": "UserProgress",
+      "description": "Streak and prayer level progress",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string"
-        },
-        "userId": {
-          "type": "string"
-        },
-        "authorName": {
-          "type": "string"
-        },
-        "authorAvatarColor": {
-          "type": "string"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "content": {
-          "type": "string"
-        },
-        "prayersCount": {
-          "type": "integer"
-        },
-        "prayedUsers": {
-          "type": "array"
-        }
+        "streakCount": { "type": "integer" },
+        "lastPrayerDate": { "type": "string" },
+        "level": { "type": "string" }
       },
-      "required": ["id", "userId", "authorName", "createdAt", "content", "prayersCount", "prayedUsers"]
+      "required": ["streakCount", "level"]
+    },
+    "UserMilestone": {
+      "title": "UserMilestone",
+      "description": "An unlocked milestone badge",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "unlockedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id"]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Personal prayer settings and assessment path",
+      "type": "object",
+      "properties": {
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "reminderTime": { "type": "string" },
+        "focusAreas": { "type": "array" },
+        "planType": { "type": "string" },
+        "completedSteps": { "type": "array" },
+        "isPlanQuizCompleted": { "type": "boolean" }
+      },
+      "required": ["displayName", "email"]
     }
   },
   "firestore": {
-    "/users/{userId}": {
-      "schema": "UserProfile",
-      "description": "User definitions and game state tracking"
-    },
-    "/prayers/{prayerId}": {
+    "/users/{userId}/prayers/{prayerId}": {
       "schema": "PrayerEntry",
-      "description": "Prayer entries collection"
+      "description": "User's private prayer log entries"
     },
-    "/community/{postId}": {
-      "schema": "CommunityPost",
-      "description": "Community shared prayer posts"
+    "/users/{userId}/progress/main": {
+      "schema": "UserProgress",
+      "description": "User's private streak count and level progress"
+    },
+    "/users/{userId}/milestones/{milestoneId}": {
+      "schema": "UserMilestone",
+      "description": "User's private unlocked milestone badges"
+    },
+    "/users/{userId}/settings/main": {
+      "schema": "UserSettings",
+      "description": "User's private prayer preferences and path settings"
     }
   }
 }

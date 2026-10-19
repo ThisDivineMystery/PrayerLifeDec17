@@ -2,17 +2,15 @@ import React, { useState, useEffect, Component, ErrorInfo, ReactNode } from "rea
 import { motion, AnimatePresence } from "motion/react";
 import prayerlifeLogo from "./assets/images/tdm_logo_1782150152228.jpg";
 import { 
-  Sparkles, 
   Flame, 
   BookOpen, 
   Calendar, 
-  CheckCircle,
-  CloudCheck,
-  Cloud,
-  CheckCircle2,
+  CheckCircle, 
+  Lock, 
+  LogOut, 
+  RotateCcw,
   RefreshCw,
-  LogOut,
-  RotateCcw
+  CheckCircle2
 } from "lucide-react";
 import { 
   dataService, 
@@ -24,12 +22,13 @@ import { Onboarding } from "./components/Onboarding";
 import { DailyLog } from "./components/DailyLog";
 import { JourneyTracker } from "./components/JourneyTracker";
 import { Metrics } from "./components/Metrics";
-import { AccountModal } from "./components/AccountModal";
+import { MigrationModal } from "./components/MigrationModal";
+import { UnauthorizedDomainModal } from "./components/UnauthorizedDomainModal";
 import { TRUTH_CARDS } from "./data/truthCards";
 
 // Resilient UI Error Boundary
 interface ErrorBoundaryProps {
-  children: React.ReactNode;
+  children: ReactNode;
 }
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -47,11 +46,11 @@ class AppErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundary
     return { hasError: true, error };
   }
 
-  componentDidCatch(error: Error, errorInfo: ErrorInfo) {
+  override componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.warn("[AppErrorBoundary Caught]", error, errorInfo);
   }
 
-  render() {
+  override render() {
     if (this.state.hasError) {
       return (
         <div className="min-h-[400px] flex items-center justify-center p-6 text-center">
@@ -63,7 +62,7 @@ class AppErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundary
               Recovering Your Sanctuary
             </h2>
             <p className="text-xs text-slate-600 leading-relaxed">
-              We encountered a brief display transition. Click below to instantly restore your PrayerLife view.
+              We encountered a brief display transition. Click below to restore your PrayerLife view.
             </p>
             <button
               onClick={() => this.setState({ hasError: false })}
@@ -80,23 +79,25 @@ class AppErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundary
 }
 
 export default function App() {
-  // Always initialize profile with a robust default so components NEVER render blank!
-  const [profile, setProfile] = useState<UserProfile>(() => {
-    return DEFAULT_PROFILE("local-warrior-id", "daughter@faith.com", "Daughter of Grace");
-  });
-
-  const [prayers, setPrayers] = useState<PrayerEntry[]>([]);
+  // Active Profile & Prayers
+  const [profile, setProfile] = useState<UserProfile>(() => dataService.getGuestProfile());
+  const [prayers, setPrayers] = useState<PrayerEntry[]>(() => dataService.getGuestPrayers());
+  
+  // Navigation
   const [activeTab, setActiveTab] = useState<"journey" | "logs" | "metrics">("journey");
   const [logFilter, setLogFilter] = useState<"all" | "active" | "answered">("all");
   const [autoFocusNewEntry, setAutoFocusNewEntry] = useState(false);
+  const [completedStepsMap, setCompletedStepsMap] = useState<Record<number, boolean>>({ 0: true });
   
-  const [loading, setLoading] = useState(false);
+  // Auth & UI States
+  const [currentUser, setCurrentUser] = useState<any>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
-  const [isGoogleSignedIn, setIsGoogleSignedIn] = useState(false);
-  const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
+  const [showMigrationModal, setShowMigrationModal] = useState(false);
+  const [showUnauthorizedDomainModal, setShowUnauthorizedDomainModal] = useState(false);
   const [showQuizModal, setShowQuizModal] = useState(false);
   const [authNotification, setAuthNotification] = useState<string | null>(null);
-  const [completedStepsMap, setCompletedStepsMap] = useState<Record<number, boolean>>({ 0: true });
+
+  const isUserSignedIn = !!currentUser;
 
   const handleNavigateTab = (
     tab: "journey" | "logs" | "metrics",
@@ -104,173 +105,162 @@ export default function App() {
     focusNewEntry?: boolean
   ) => {
     setActiveTab(tab);
-    if (filter) {
-      setLogFilter(filter);
-    }
-    if (focusNewEntry) {
-      setAutoFocusNewEntry(true);
-    }
+    if (filter) setLogFilter(filter);
+    if (focusNewEntry) setAutoFocusNewEntry(true);
   };
 
-  // Synchronize Auth state & load user prayers & profile
+  // Sync Auth State Changes
   useEffect(() => {
-    let unsubscribePrayers: (() => void) | null = null;
-
-    const unsubscribeAuth = dataService.onAuthChange(async (firebaseUser) => {
-      try {
-        if (firebaseUser && !firebaseUser.isAnonymous) {
-          // Logged in with real Google Account
-          setIsGoogleSignedIn(true);
-          const userProfile = await dataService.getOrCreateProfile(
-            firebaseUser.uid,
-            firebaseUser.email || "",
-            firebaseUser.displayName || "Daughter of Grace",
-            firebaseUser.photoURL || undefined
-          );
-          setProfile(userProfile);
-
-          // Restore completed steps
-          if (userProfile.prayerPreferences?.completedSteps) {
-            const stepsMap: Record<number, boolean> = {};
-            userProfile.prayerPreferences.completedSteps.forEach((idx) => {
-              stepsMap[idx] = true;
-            });
-            setCompletedStepsMap(stepsMap);
-          }
-
-          // Subscribe to real-time prayers
-          if (unsubscribePrayers) unsubscribePrayers();
-          unsubscribePrayers = dataService.subscribeToPrayers(
-            firebaseUser.uid,
-            (remotePrayers) => {
-              if (remotePrayers && remotePrayers.length > 0) {
-                setPrayers(remotePrayers);
-              }
-            }
-          );
+    const unsubscribe = dataService.onAuthChange(async (firebaseUser) => {
+      if (firebaseUser) {
+        // User is signed in with Google
+        setCurrentUser(firebaseUser);
+        
+        // Check if there is local guest data that could be migrated
+        if (dataService.hasLocalDataToMigrate()) {
+          setShowMigrationModal(true);
         } else {
-          // Guest mode (instant local profile)
-          setIsGoogleSignedIn(false);
-          const { profile: guestProfile } = await dataService.mockLogin();
-          setProfile(guestProfile);
-
-          if (guestProfile.prayerPreferences?.completedSteps) {
-            const stepsMap: Record<number, boolean> = {};
-            guestProfile.prayerPreferences.completedSteps.forEach((idx) => {
-              stepsMap[idx] = true;
-            });
-            setCompletedStepsMap(stepsMap);
-          }
-
-          const localPrayers = await dataService.getPrayers(guestProfile.uid);
-          setPrayers(localPrayers);
+          await loadCloudUserData(firebaseUser);
         }
-      } catch (err) {
-        console.warn("Auth initialization note:", err);
+      } else {
+        // User is signed out: clear active state, restore separate local guest data
+        setCurrentUser(null);
+        const guestProfile = dataService.getGuestProfile();
+        const guestPrayers = dataService.getGuestPrayers();
+        setProfile(guestProfile);
+        setPrayers(guestPrayers);
+
+        if (guestProfile.prayerPreferences?.completedSteps) {
+          const map: Record<number, boolean> = {};
+          guestProfile.prayerPreferences.completedSteps.forEach((s) => (map[s] = true));
+          setCompletedStepsMap(map);
+        }
       }
     });
 
-    return () => {
-      unsubscribeAuth();
-      if (unsubscribePrayers) unsubscribePrayers();
-    };
+    return () => unsubscribe();
   }, []);
 
-  // Save profile helper whenever modified
-  const updateProfileAndSave = async (updated: UserProfile) => {
-    setProfile(updated);
-    await dataService.saveProfile(updated);
+  // Helper to load user's private data from Firestore
+  const loadCloudUserData = async (firebaseUser: any) => {
+    try {
+      const cloudProfile = await dataService.loadFullCloudProfile(firebaseUser);
+      const cloudPrayers = await dataService.getCloudPrayers(firebaseUser.uid);
+      setProfile(cloudProfile);
+      setPrayers(cloudPrayers);
+
+      if (cloudProfile.prayerPreferences?.completedSteps) {
+        const map: Record<number, boolean> = {};
+        cloudProfile.prayerPreferences.completedSteps.forEach((s) => (map[s] = true));
+        setCompletedStepsMap(map);
+      }
+    } catch (err) {
+      console.warn("Error loading cloud data:", err);
+    }
   };
 
-  // Google Sign-In Trigger
+  // PHASE 1: Sign in with Google
   const handleGoogleSignIn = async () => {
     try {
       setIsSigningIn(true);
-      const { user, profile: newProfile } = await dataService.loginWithGoogle();
-      setIsGoogleSignedIn(true);
-      setProfile(newProfile);
-
-      // Load prayers for user
-      const userPrayers = await dataService.getPrayers(user.uid);
-      setPrayers(userPrayers);
-
-      setShowQuizModal(false);
-      setAuthNotification(`Signed in as ${user.email}! Prayers & progress are now synced to your Google account.`);
-      setTimeout(() => setAuthNotification(null), 5000);
+      const { user } = await dataService.signInWithGoogle();
+      setCurrentUser(user);
     } catch (err: any) {
-      console.warn("Google sign-in completed or dismissed:", err);
-      if (err?.code === "auth/popup-blocked") {
-        setAuthNotification("Sign-in popup was blocked. Please allow popups for this site and try again.");
+      console.warn("Sign in error:", err);
+      if (err?.code === "auth/unauthorized-domain") {
+        setShowUnauthorizedDomainModal(true);
       } else if (err?.code === "auth/popup-closed-by-user") {
-        setAuthNotification("Sign-in window was closed. Your progress remains safely stored in this browser!");
+        setAuthNotification("Sign-in window was closed. PrayerLife is saved in this browser until you sign in.");
+        setTimeout(() => setAuthNotification(null), 5000);
       } else {
-        setAuthNotification("Signed in locally. All entries are preserved on this device!");
+        setAuthNotification("Unable to sign in right now. PrayerLife is saved in this browser until you sign in.");
+        setTimeout(() => setAuthNotification(null), 5000);
       }
-      setTimeout(() => setAuthNotification(null), 5000);
     } finally {
       setIsSigningIn(false);
     }
   };
 
-  // Sign out handler
+  // Sign Out
   const handleSignOut = async () => {
     try {
-      await dataService.logout();
-      setIsGoogleSignedIn(false);
-      const { profile: guestProfile } = await dataService.mockLogin();
+      await dataService.signOutUser();
+      setCurrentUser(null);
+      // Clear active user data from memory and restore guest storage
+      const guestProfile = dataService.getGuestProfile();
+      const guestPrayers = dataService.getGuestPrayers();
       setProfile(guestProfile);
-      const guestPrayers = await dataService.getPrayers(guestProfile.uid);
       setPrayers(guestPrayers);
-      setAuthNotification("Signed out. Currently using local guest mode.");
+
+      setAuthNotification("Signed out. PrayerLife is saved in this browser until you sign in.");
       setTimeout(() => setAuthNotification(null), 4000);
     } catch (err) {
-      console.warn("Sign out note:", err);
+      console.error("Sign out error:", err);
     }
   };
 
-  // On onboarding or quiz submit
-  const handleOnboardingComplete = async (preferences: {
-    displayName: string;
-    reminderTime: string;
-    focusAreas: string[];
-    planType: string;
-  }) => {
-    const updatedProfile: UserProfile = {
-      ...profile,
-      displayName: preferences.displayName || profile.displayName || "Daughter of Grace",
-      streakCount: Math.max(1, profile.streakCount),
-      lastPrayerDate: new Date().toISOString().split("T")[0],
-      prayerPreferences: {
-        ...profile.prayerPreferences,
-        reminderTime: preferences.reminderTime,
-        focusAreas: preferences.focusAreas,
-        isPlanQuizCompleted: true,
-        planType: preferences.planType
-      },
-      unlockedBadges: Array.from(new Set([...(profile.unlockedBadges || []), "first_prayer"]))
-    };
-
-    await updateProfileAndSave(updatedProfile);
-    setShowQuizModal(false);
+  // PHASE 3: Migration Handlers
+  const handleConfirmMigration = async () => {
+    setShowMigrationModal(false);
+    if (currentUser) {
+      try {
+        await dataService.migrateLocalDataToCloud(currentUser.uid);
+        await loadCloudUserData(currentUser);
+        setAuthNotification("Saved your PrayerLife journal to your Google account.");
+        setTimeout(() => setAuthNotification(null), 5000);
+      } catch (err) {
+        console.warn("Migration notice:", err);
+        await loadCloudUserData(currentUser);
+      }
+    }
   };
 
-  // Add a prayer entry
+  const handleDeclineMigration = async () => {
+    setShowMigrationModal(false);
+    if (currentUser) {
+      // Keep local data in browser storage, do not upload, load existing cloud records
+      await loadCloudUserData(currentUser);
+      setAuthNotification("Your PrayerLife journal is private to your account.");
+      setTimeout(() => setAuthNotification(null), 5000);
+    }
+  };
+
+  // Save profile updates (Firestore if signed in, localStorage if guest)
+  const updateProfileAndSave = async (updated: UserProfile) => {
+    setProfile(updated);
+    if (isUserSignedIn && currentUser) {
+      await dataService.saveFullCloudProfile(updated);
+    } else {
+      dataService.saveGuestProfile(updated);
+    }
+  };
+
+  // Add Prayer Entry
   const handleAddPrayer = async (title: string, content: string, isShared: boolean, aiSuggestions?: string) => {
-    const newPrayerData = {
-      userId: profile.uid,
+    const prayerId = "pray_" + Date.now().toString() + "_" + Math.random().toString(36).substring(2, 6);
+    const newPrayer: PrayerEntry = {
+      id: prayerId,
+      userId: isUserSignedIn && currentUser ? currentUser.uid : "guest-user",
       title,
       content,
       isAnswered: false,
       answeredAt: null,
       createdAt: new Date().toISOString(),
-      isShared,
+      isShared: false,
       aiSuggestions
     };
 
-    const added = await dataService.addPrayer(newPrayerData);
-    setPrayers((prev) => [added, ...prev.filter(p => p.id !== added.id)]);
+    const nextPrayers = [newPrayer, ...prayers];
+    setPrayers(nextPrayers);
 
-    // Handle Streaks & Badge Logic
+    // Save to destination
+    if (isUserSignedIn && currentUser) {
+      await dataService.saveCloudPrayer(currentUser.uid, newPrayer);
+    } else {
+      dataService.saveGuestPrayers(nextPrayers);
+    }
+
+    // Streaks and Badges Progression
     const todayStr = new Date().toISOString().split("T")[0];
     let updatedBadges = [...(profile.unlockedBadges || [])];
     if (!updatedBadges.includes("first_prayer")) {
@@ -281,19 +271,18 @@ export default function App() {
     if (profile.lastPrayerDate !== todayStr) {
       newStreak = (profile.streakCount || 0) + 1;
     }
-
     if (newStreak >= 3 && !updatedBadges.includes("streak_3")) {
       updatedBadges.push("streak_3");
     }
 
-    const totalPrayersCount = prayers.length + 1;
-    if (totalPrayersCount >= 10 && !updatedBadges.includes("prayer_10")) {
+    const totalCount = nextPrayers.length;
+    if (totalCount >= 10 && !updatedBadges.includes("prayer_10")) {
       updatedBadges.push("prayer_10");
     }
 
-    // Level progression check
     let currentLevel = profile.level;
-    const totalPoints = totalPrayersCount + (prayers.filter(p => p.isAnswered).length * 3);
+    const answeredCount = nextPrayers.filter(p => p.isAnswered).length;
+    const totalPoints = totalCount + (answeredCount * 3);
     if (totalPoints >= 25) {
       currentLevel = "Prayer Warrior";
     } else if (totalPoints >= 12) {
@@ -313,22 +302,27 @@ export default function App() {
     await updateProfileAndSave(updatedProfile);
   };
 
-  // Toggle answered prayers checklist
+  // Toggle Answered Prayer Checklist
   const handleToggleAnswered = async (prayer: PrayerEntry) => {
-    const updatedPrayer = {
+    const updatedPrayer: PrayerEntry = {
       ...prayer,
       isAnswered: !prayer.isAnswered,
       answeredAt: !prayer.isAnswered ? new Date().toISOString() : null
     };
 
-    await dataService.updatePrayer(updatedPrayer);
-    setPrayers((prev) => prev.map((p) => p.id === prayer.id ? updatedPrayer : p));
+    const nextPrayers = prayers.map((p) => (p.id === prayer.id ? updatedPrayer : p));
+    setPrayers(nextPrayers);
 
-    // Evaluate badges
-    const newlyAnswered = !prayer.isAnswered;
+    if (isUserSignedIn && currentUser) {
+      await dataService.saveCloudPrayer(currentUser.uid, updatedPrayer);
+    } else {
+      dataService.saveGuestPrayers(nextPrayers);
+    }
+
+    // Milestone evaluation
+    const newlyAnswered = updatedPrayer.isAnswered;
     let updatedBadges = [...(profile.unlockedBadges || [])];
-    
-    const answeredCount = prayers.filter(p => p.isAnswered).length + (newlyAnswered ? 1 : -1);
+    const answeredCount = nextPrayers.filter(p => p.isAnswered).length;
 
     if (newlyAnswered) {
       if (!updatedBadges.includes("first_answered")) {
@@ -340,7 +334,7 @@ export default function App() {
     }
 
     let currentLevel = profile.level;
-    const totalPoints = prayers.length + (answeredCount * 3);
+    const totalPoints = nextPrayers.length + (answeredCount * 3);
     if (totalPoints >= 25) {
       currentLevel = "Prayer Warrior";
     } else if (totalPoints >= 12) {
@@ -356,19 +350,22 @@ export default function App() {
     });
   };
 
-  // Delete prayer
+  // Delete Prayer
   const handleDeletePrayer = async (id: string) => {
-    await dataService.deletePrayer(id, profile.uid);
-    setPrayers((prev) => prev.filter((p) => p.id !== id));
+    const nextPrayers = prayers.filter((p) => p.id !== id);
+    setPrayers(nextPrayers);
+
+    if (isUserSignedIn && currentUser) {
+      await dataService.deleteCloudPrayer(currentUser.uid, id);
+    } else {
+      dataService.saveGuestPrayers(nextPrayers);
+    }
   };
 
-  // Handle plan steps checkboxes with persistent saving
+  // Complete Plan Step
   const handleCompletePlanStep = async (stepIdx: number) => {
     const nextState = !completedStepsMap[stepIdx];
-    const newMap = {
-      ...completedStepsMap,
-      [stepIdx]: nextState
-    };
+    const newMap = { ...completedStepsMap, [stepIdx]: nextState };
     setCompletedStepsMap(newMap);
 
     const stepIndices = Object.entries(newMap)
@@ -385,7 +382,7 @@ export default function App() {
     await updateProfileAndSave(updatedProfile);
   };
 
-  // Inspiration handler using curated cards
+  // Daily Inspiration Card Generator
   const handleRefreshInspiration = async (focusArea: string): Promise<{ quote: string; verse: string; prayerFocus?: string; theme?: string }> => {
     try {
       const res = await fetch("/api/inspiration", {
@@ -393,9 +390,7 @@ export default function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ userVibe: focusArea })
       });
-      if (res.ok) {
-        return await res.json();
-      }
+      if (res.ok) return await res.json();
     } catch {}
     const fallback = TRUTH_CARDS[Math.floor(Math.random() * TRUTH_CARDS.length)];
     return {
@@ -414,11 +409,25 @@ export default function App() {
     }
   };
 
-  // IF QUIZ MODAL IS REQUESTED: Show Onboarding
+  // Assessment Quiz flow (shown only if specifically requested via "Pathway Quiz")
   if (showQuizModal) {
     return (
       <Onboarding 
-        onComplete={handleOnboardingComplete} 
+        onComplete={async (preferences) => {
+          const updatedProfile: UserProfile = {
+            ...profile,
+            displayName: preferences.displayName || profile.displayName,
+            prayerPreferences: {
+              ...profile.prayerPreferences,
+              reminderTime: preferences.reminderTime,
+              focusAreas: preferences.focusAreas,
+              planType: preferences.planType,
+              isPlanQuizCompleted: true
+            }
+          };
+          await updateProfileAndSave(updatedProfile);
+          setShowQuizModal(false);
+        }} 
         onCancel={(skipName) => {
           if (skipName?.trim()) {
             updateProfileAndSave({ ...profile, displayName: skipName.trim() });
@@ -427,7 +436,7 @@ export default function App() {
         }}
         userEmail={profile.email} 
         userPhotoURL={profile.photoURL}
-        isGoogleSignedIn={isGoogleSignedIn}
+        isGoogleSignedIn={isUserSignedIn}
         onGoogleSignIn={handleGoogleSignIn}
         isSigningIn={isSigningIn}
         initialName={profile.displayName}
@@ -439,7 +448,7 @@ export default function App() {
     <AppErrorBoundary>
       <div className="min-h-screen sacred-bg text-slate-800 flex flex-col justify-between font-sans">
         
-        {/* FLOATING AUTH NOTIFICATION TOAST */}
+        {/* TOAST NOTIFICATION */}
         <AnimatePresence>
           {authNotification && (
             <motion.div
@@ -455,9 +464,9 @@ export default function App() {
         </AnimatePresence>
 
         {/* TOP NAVIGATION HEADBAR */}
-        <header className="sticky top-0 z-40 bg-white/90 backdrop-blur-md border-b border-sacred-purple/10 py-2.5 px-4 sm:px-6 shadow-sm flex justify-between items-center">
+        <header className="sticky top-0 z-40 bg-white/90 backdrop-blur-md border-b border-sacred-purple/10 py-3 px-4 sm:px-6 shadow-xs flex justify-between items-center">
           
-          {/* Brand Logo & Name */}
+          {/* Logo & Brand */}
           <div 
             onClick={() => setActiveTab("journey")}
             className="flex items-center gap-3 cursor-pointer text-left group select-none active:scale-95 transition-all duration-200"
@@ -479,52 +488,45 @@ export default function App() {
             </div>
           </div>
 
-          {/* Right Section: Streak & Google Account Authentication */}
+          {/* Right Area: Streak & Google Sign-In */}
           <div className="flex items-center gap-3 sm:gap-4">
             
-            {/* Streak indicator */}
-            <div className="flex items-center gap-1.5 p-1.5 px-3 bg-sacred-pink-light/80 rounded-full text-sacred-pink text-xs font-bold border border-sacred-pink/15 shadow-xs">
+            {/* Streak Counter */}
+            <div className="flex items-center gap-1.5 p-1.5 px-3 bg-sacred-pink-light/80 rounded-full text-sacred-pink text-xs font-bold border border-sacred-pink/15">
               <Flame className="w-3.5 h-3.5 fill-sacred-pink text-sacred-pink animate-pulse" />
               <span className="font-extrabold font-mono text-slate-900">{profile.streakCount}d</span>
             </div>
 
-            {/* Account status: Google Sign In or Signed In Account */}
-            {isGoogleSignedIn ? (
-              <button
-                type="button"
-                onClick={() => setIsAccountModalOpen(true)}
-                className="flex items-center gap-2 p-1 pl-2 pr-3 rounded-full bg-white hover:bg-sacred-purple-light/50 border border-sacred-purple/20 transition-all duration-200 cursor-pointer shadow-sm group"
-                title="View Google Account details & Cloud Sync"
-              >
-                {profile.photoURL ? (
-                  <img 
-                    src={profile.photoURL} 
-                    alt={profile.displayName} 
-                    className="w-7 h-7 rounded-full object-cover border border-emerald-500/30"
-                    referrerPolicy="no-referrer"
-                  />
-                ) : (
-                  <div className="w-7 h-7 rounded-full bg-emerald-100 text-emerald-700 font-bold text-xs flex items-center justify-center">
-                    {profile.displayName?.charAt(0).toUpperCase() || "G"}
+            {/* PHASE 1 & 6: Sign In / Signed in controls */}
+            {isUserSignedIn ? (
+              <div className="flex items-center gap-2.5 sm:gap-3 bg-white p-1 pl-3 pr-2 rounded-full border border-sacred-purple/20 shadow-xs">
+                <div className="text-left hidden md:block leading-tight">
+                  <div className="text-xs font-bold text-slate-800 truncate max-w-[200px]">
+                    Signed in as {currentUser.email}
                   </div>
-                )}
-                <div className="text-left hidden md:block leading-none">
-                  <div className="text-xs font-bold text-slate-800 flex items-center gap-1">
-                    <span>{profile.displayName}</span>
-                    <CloudCheck className="w-3 h-3 text-emerald-500" />
+                  <div className="text-[8px] text-emerald-600 font-semibold flex items-center gap-1">
+                    <Lock className="w-2.5 h-2.5" />
+                    <span>Your PrayerLife journal is private to your account.</span>
                   </div>
-                  <span className="text-[8px] text-emerald-600 font-semibold uppercase tracking-wider">
-                    Cloud Saved
-                  </span>
                 </div>
-              </button>
+
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  className="px-3 py-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs transition-colors cursor-pointer flex items-center gap-1.5"
+                  title="Sign out of your Google account"
+                >
+                  <LogOut className="w-3 h-3 text-slate-500" />
+                  <span>Sign out</span>
+                </button>
+              </div>
             ) : (
               <button
                 type="button"
                 onClick={handleGoogleSignIn}
                 disabled={isSigningIn}
-                className="flex items-center gap-2 bg-gradient-to-r from-sacred-purple to-sacred-pink hover:opacity-95 text-white font-semibold py-1.5 px-3 sm:px-4 rounded-full text-xs shadow-md shadow-sacred-purple/15 transition-all duration-200 cursor-pointer disabled:opacity-60"
-                title="Sign in with your Google / Gmail account to hold progress permanently"
+                className="flex items-center gap-2 bg-gradient-to-r from-sacred-purple to-sacred-pink hover:opacity-95 text-white font-semibold py-1.5 px-3.5 sm:px-4 rounded-full text-xs shadow-md shadow-sacred-purple/15 transition-all duration-200 cursor-pointer disabled:opacity-60"
+                title="Sign in with Google to save your prayers to your account"
               >
                 {isSigningIn ? (
                   <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -548,8 +550,7 @@ export default function App() {
                     />
                   </svg>
                 )}
-                <span className="hidden sm:inline">Sign in to Save</span>
-                <span className="sm:hidden">Sign In</span>
+                <span>Sign in with Google</span>
               </button>
             )}
 
@@ -557,20 +558,18 @@ export default function App() {
             <button
               onClick={() => setShowQuizModal(true)}
               className="px-2.5 py-1 text-sacred-purple hover:text-white hover:bg-sacred-purple rounded-lg text-[10px] font-bold border border-sacred-purple/20 transition-colors duration-200 cursor-pointer hidden md:block"
-              title="Personalize prayer preferences and focus"
+              title="Personalize prayer preferences"
             >
               Pathway Quiz
             </button>
           </div>
         </header>
 
-        {/* GUEST BANNER REMINDER IF NOT SIGNED IN */}
-        {!isGoogleSignedIn && (
-          <div className="bg-gradient-to-r from-sacred-purple-light to-sacred-pink-light/70 border-b border-sacred-purple/10 px-4 py-2 text-center text-xs text-slate-700 flex items-center justify-center gap-2">
-            <Cloud className="w-4 h-4 text-sacred-purple shrink-0" />
-            <span>
-              <strong>Hold your daughter&apos;s progress:</strong> Sign in with a Gmail account to save prayers &amp; streaks in the cloud!
-            </span>
+        {/* PHASE 6: Warm Guest Notice Banner */}
+        {!isUserSignedIn && (
+          <div className="bg-gradient-to-r from-sacred-purple-light to-sacred-pink-light/60 border-b border-sacred-purple/10 px-4 py-2 text-center text-xs text-slate-700 flex items-center justify-center gap-2">
+            <Lock className="w-3.5 h-3.5 text-sacred-purple shrink-0" />
+            <span>PrayerLife is saved in this browser until you sign in.</span>
             <button
               type="button"
               onClick={handleGoogleSignIn}
@@ -582,7 +581,7 @@ export default function App() {
           </div>
         )}
 
-        {/* CORE NAV BAR TABS - ALWAYS ACCESSIBLE */}
+        {/* CORE NAV TABS */}
         <div className="w-full max-w-7xl mx-auto px-4 md:px-6 pt-5">
           <div className="flex border-b border-sacred-purple/10 text-sm font-semibold overflow-x-auto gap-2 scrollbar-none pb-0.5">
             
@@ -625,7 +624,7 @@ export default function App() {
           </div>
         </div>
 
-        {/* CORE VIEWS CONTAINER - NEVER BLANK */}
+        {/* CORE VIEWS CONTAINER */}
         <main className="flex-1 w-full max-w-7xl mx-auto p-4 md:p-6 pb-20">
           <AnimatePresence mode="wait">
             <motion.div
@@ -676,17 +675,17 @@ export default function App() {
           </AnimatePresence>
         </main>
 
-        {/* ACCOUNT MODAL */}
-        <AccountModal
-          isOpen={isAccountModalOpen}
-          onClose={() => setIsAccountModalOpen(false)}
-          profile={profile}
-          isGoogleSignedIn={isGoogleSignedIn}
-          onGoogleSignIn={handleGoogleSignIn}
-          onSignOut={handleSignOut}
-          isSigningIn={isSigningIn}
-          prayersCount={prayers.length}
-          answeredPrayersCount={prayers.filter(p => p.isAnswered).length}
+        {/* PHASE 3: Migration Modal Dialog */}
+        <MigrationModal
+          isOpen={showMigrationModal}
+          onConfirm={handleConfirmMigration}
+          onDecline={handleDeclineMigration}
+        />
+
+        {/* PHASE 1: Unauthorized Domain Modal */}
+        <UnauthorizedDomainModal
+          isOpen={showUnauthorizedDomainModal}
+          onClose={() => setShowUnauthorizedDomainModal(false)}
         />
 
         {/* FOOTER */}
@@ -698,7 +697,7 @@ export default function App() {
               <span>Your Voice Is Heard</span>
               <span>•</span>
               <span className="text-emerald-400 font-mono">
-                {isGoogleSignedIn ? "Cloud Sync Active" : "Local Mode"}
+                {isUserSignedIn ? "Private Account Sync Active" : "Saved in Browser"}
               </span>
             </div>
             
@@ -707,7 +706,7 @@ export default function App() {
             </p>
 
             <p className="text-[9px] text-slate-500 font-mono">
-              © 2026 This Divine Mystery. All rights reserved. Crafted for spiritual breakthroughs.
+              © 2026 This Divine Mystery. All rights reserved. Private &amp; Confidential.
             </p>
           </div>
         </footer>
