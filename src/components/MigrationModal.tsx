@@ -1,14 +1,15 @@
 import React from "react";
 import { motion, AnimatePresence } from "motion/react";
-import { Cloud, Heart, ArrowRight, X } from "lucide-react";
+import { Cloud, ArrowRight } from "lucide-react";
 
 interface MigrationModalProps {
   isOpen: boolean;
   onConfirm: () => void;
   onDecline: () => void;
+  isMigrating?: boolean;
 }
 
-export function MigrationModal({ isOpen, onConfirm, onDecline }: MigrationModalProps) {
+export function MigrationModal({ isOpen, onConfirm, onDecline, isMigrating }: MigrationModalProps) {
   if (!isOpen) return null;
 
   return (
@@ -29,7 +30,7 @@ export function MigrationModal({ isOpen, onConfirm, onDecline }: MigrationModalP
               Save your PrayerLife journal to your Google account
             </h3>
             <p className="text-sm text-slate-600 leading-relaxed font-sans">
-              Would you like to save your current PrayerLife journal to your Google account so you can return to it later?
+              Would you like to save your existing PrayerLife journal to your Google account so you can access it whenever you return?
             </p>
           </div>
 
@@ -41,18 +42,20 @@ export function MigrationModal({ isOpen, onConfirm, onDecline }: MigrationModalP
             <button
               type="button"
               onClick={onConfirm}
-              className="w-full py-3.5 px-4 bg-gradient-to-r from-sacred-purple to-sacred-pink hover:opacity-95 text-white font-semibold rounded-2xl shadow-md transition-all cursor-pointer text-sm flex items-center justify-center gap-2"
+              disabled={isMigrating}
+              className="w-full py-3.5 px-4 bg-gradient-to-r from-sacred-purple to-sacred-pink hover:opacity-95 text-white font-semibold rounded-2xl shadow-md transition-all cursor-pointer text-sm flex items-center justify-center gap-2 disabled:opacity-60"
             >
-              <span>Yes, save to my Google account</span>
-              <ArrowRight className="w-4 h-4" />
+              <span>{isMigrating ? "Saving your journal..." : "Save My Journal"}</span>
+              {!isMigrating && <ArrowRight className="w-4 h-4" />}
             </button>
 
             <button
               type="button"
               onClick={onDecline}
+              disabled={isMigrating}
               className="w-full py-2.5 px-4 text-xs font-semibold text-slate-500 hover:text-slate-700 hover:bg-slate-50 rounded-xl transition-colors cursor-pointer"
             >
-              No, keep in this browser only
+              Not Now
             </button>
           </div>
         </motion.div>

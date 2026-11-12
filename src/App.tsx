@@ -1,4 +1,4 @@
-import React, { useState, useEffect, Component, ErrorInfo, ReactNode } from "react";
+import React, { useState, useEffect, ReactNode } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import prayerlifeLogo from "./assets/images/tdm_logo_1782150152228.jpg";
 import { 
@@ -10,13 +10,14 @@ import {
   LogOut, 
   RotateCcw,
   RefreshCw,
-  CheckCircle2
+  CheckCircle2,
+  AlertCircle
 } from "lucide-react";
 import { 
   dataService, 
   UserProfile, 
-  PrayerEntry, 
-  DEFAULT_PROFILE 
+  PrayerEntry,
+  auth
 } from "./firebase";
 import { Onboarding } from "./components/Onboarding";
 import { DailyLog } from "./components/DailyLog";
@@ -46,7 +47,7 @@ class AppErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundary
     return { hasError: true, error };
   }
 
-  override componentDidCatch(error: Error, errorInfo: ErrorInfo) {
+  override componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
     console.warn("[AppErrorBoundary Caught]", error, errorInfo);
   }
 
@@ -83,7 +84,7 @@ export default function App() {
   const [profile, setProfile] = useState<UserProfile>(() => dataService.getGuestProfile());
   const [prayers, setPrayers] = useState<PrayerEntry[]>(() => dataService.getGuestPrayers());
   
-  // Navigation
+  // Navigation & View Filtering
   const [activeTab, setActiveTab] = useState<"journey" | "logs" | "metrics">("journey");
   const [logFilter, setLogFilter] = useState<"all" | "active" | "answered">("all");
   const [autoFocusNewEntry, setAutoFocusNewEntry] = useState(false);
@@ -91,11 +92,13 @@ export default function App() {
   
   // Auth & UI States
   const [currentUser, setCurrentUser] = useState<any>(null);
+  const [isAuthReady, setIsAuthReady] = useState(false);
   const [isSigningIn, setIsSigningIn] = useState(false);
+  const [isMigrating, setIsMigrating] = useState(false);
   const [showMigrationModal, setShowMigrationModal] = useState(false);
   const [showUnauthorizedDomainModal, setShowUnauthorizedDomainModal] = useState(false);
   const [showQuizModal, setShowQuizModal] = useState(false);
-  const [authNotification, setAuthNotification] = useState<string | null>(null);
+  const [saveStatusNotice, setSaveStatusNotice] = useState<{ message: string; type: "success" | "pending" | "error" } | null>(null);
 
   const isUserSignedIn = !!currentUser;
 
@@ -109,18 +112,28 @@ export default function App() {
     if (focusNewEntry) setAutoFocusNewEntry(true);
   };
 
+  const showNotice = (message: string, type: "success" | "pending" | "error" = "success", durationMs = 4000) => {
+    setSaveStatusNotice({ message, type });
+    setTimeout(() => {
+      setSaveStatusNotice((current) => (current?.message === message ? null : current));
+    }, durationMs);
+  };
+
   // Sync Auth State Changes
   useEffect(() => {
     const unsubscribe = dataService.onAuthChange(async (firebaseUser) => {
+      setIsAuthReady(true);
       if (firebaseUser) {
         // User is signed in with Google
         setCurrentUser(firebaseUser);
         
-        // Check if there is local guest data that could be migrated
-        if (dataService.hasLocalDataToMigrate()) {
+        // Check if there is local journal data that can be migrated with user confirmation
+        const hasUnsynced = await dataService.hasUnsyncedLocalData(firebaseUser.uid);
+        if (hasUnsynced) {
           setShowMigrationModal(true);
         } else {
           await loadCloudUserData(firebaseUser);
+          showNotice("Your PrayerLife journal is ready.", "success");
         }
       } else {
         // User is signed out: clear active state, restore separate local guest data
@@ -141,6 +154,20 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
+  // Helper to wait for Firebase authentication initialization before deciding between cloud and guest storage
+  const waitForAuthReady = async (): Promise<any> => {
+    if (isAuthReady) {
+      return auth.currentUser || currentUser;
+    }
+    return new Promise((resolve) => {
+      const unsub = dataService.onAuthChange((u) => {
+        unsub();
+        setIsAuthReady(true);
+        resolve(u);
+      });
+    });
+  };
+
   // Helper to load user's private data from Firestore
   const loadCloudUserData = async (firebaseUser: any) => {
     try {
@@ -159,22 +186,27 @@ export default function App() {
     }
   };
 
-  // PHASE 1: Sign in with Google
+  // Google Sign-In
   const handleGoogleSignIn = async () => {
     try {
       setIsSigningIn(true);
       const { user } = await dataService.signInWithGoogle();
       setCurrentUser(user);
+      const hasUnsynced = await dataService.hasUnsyncedLocalData(user.uid);
+      if (hasUnsynced) {
+        setShowMigrationModal(true);
+      } else {
+        await loadCloudUserData(user);
+        showNotice("Your PrayerLife journal is ready.", "success");
+      }
     } catch (err: any) {
       console.warn("Sign in error:", err);
       if (err?.code === "auth/unauthorized-domain") {
         setShowUnauthorizedDomainModal(true);
       } else if (err?.code === "auth/popup-closed-by-user") {
-        setAuthNotification("Sign-in window was closed. PrayerLife is saved in this browser until you sign in.");
-        setTimeout(() => setAuthNotification(null), 5000);
+        showNotice("PrayerLife is saved in this browser until you sign in.", "pending");
       } else {
-        setAuthNotification("Unable to sign in right now. PrayerLife is saved in this browser until you sign in.");
-        setTimeout(() => setAuthNotification(null), 5000);
+        showNotice("PrayerLife is saved in this browser until you sign in.", "pending");
       }
     } finally {
       setIsSigningIn(false);
@@ -186,42 +218,46 @@ export default function App() {
     try {
       await dataService.signOutUser();
       setCurrentUser(null);
-      // Clear active user data from memory and restore guest storage
+      // Clear active user data from memory and restore separate guest storage
       const guestProfile = dataService.getGuestProfile();
       const guestPrayers = dataService.getGuestPrayers();
       setProfile(guestProfile);
       setPrayers(guestPrayers);
 
-      setAuthNotification("Signed out. PrayerLife is saved in this browser until you sign in.");
-      setTimeout(() => setAuthNotification(null), 4000);
+      showNotice("Signed out. PrayerLife is saved in this browser until you sign in.", "pending");
     } catch (err) {
       console.error("Sign out error:", err);
     }
   };
 
-  // PHASE 3: Migration Handlers
+  // Migration Handlers
   const handleConfirmMigration = async () => {
+    if (!currentUser) return;
+    setIsMigrating(true);
+    showNotice("Saving your journal...", "pending", 6000);
+
+    const result = await dataService.migrateLocalDataToCloud(currentUser.uid);
+    setIsMigrating(false);
     setShowMigrationModal(false);
-    if (currentUser) {
-      try {
-        await dataService.migrateLocalDataToCloud(currentUser.uid);
-        await loadCloudUserData(currentUser);
-        setAuthNotification("Saved your PrayerLife journal to your Google account.");
-        setTimeout(() => setAuthNotification(null), 5000);
-      } catch (err) {
-        console.warn("Migration notice:", err);
-        await loadCloudUserData(currentUser);
-      }
+
+    if (result.success) {
+      await loadCloudUserData(currentUser);
+      showNotice("Your PrayerLife journal is ready.", "success");
+    } else {
+      await loadCloudUserData(currentUser);
+      showNotice(
+        result.error || "Your prayer is saved in this browser but hasn't synced to your Google account yet. Please try again.",
+        "error",
+        6000
+      );
     }
   };
 
   const handleDeclineMigration = async () => {
     setShowMigrationModal(false);
     if (currentUser) {
-      // Keep local data in browser storage, do not upload, load existing cloud records
       await loadCloudUserData(currentUser);
-      setAuthNotification("Your PrayerLife journal is private to your account.");
-      setTimeout(() => setAuthNotification(null), 5000);
+      showNotice("Your PrayerLife journal is private to your account.", "success");
     }
   };
 
@@ -236,11 +272,33 @@ export default function App() {
   };
 
   // Add Prayer Entry
-  const handleAddPrayer = async (title: string, content: string, isShared: boolean, aiSuggestions?: string) => {
-    const prayerId = "pray_" + Date.now().toString() + "_" + Math.random().toString(36).substring(2, 6);
+  const handleAddPrayer = async (
+    title: string, 
+    content: string, 
+    isShared: boolean, 
+    aiSuggestions?: string,
+    existingId?: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    showNotice("Saving your prayer...", "pending", 2000);
+
+    // 1. Wait for Firebase authentication initialization before deciding between cloud and guest storage
+    let activeUser = currentUser;
+    if (!isAuthReady) {
+      activeUser = await waitForAuthReady();
+    } else if (!activeUser && auth.currentUser) {
+      activeUser = auth.currentUser;
+    }
+
+    const isSignedIn = !!activeUser;
+    const targetUserId = isSignedIn ? activeUser.uid : "guest-user";
+
+    // 2. Reuse existing document ID on retry to avoid duplicates, or generate a stable unique ID
+    const prayerId = existingId || ("pray_" + Date.now().toString() + "_" + Math.random().toString(36).substring(2, 6));
+
+    // Ensure the authenticated user UID matches the intended prayer owner
     const newPrayer: PrayerEntry = {
       id: prayerId,
-      userId: isUserSignedIn && currentUser ? currentUser.uid : "guest-user",
+      userId: targetUserId,
       title,
       content,
       isAnswered: false,
@@ -250,17 +308,41 @@ export default function App() {
       aiSuggestions
     };
 
-    const nextPrayers = [newPrayer, ...prayers];
-    setPrayers(nextPrayers);
+    let saveResult: { success: boolean; error?: string } = { success: false };
 
-    // Save to destination
-    if (isUserSignedIn && currentUser) {
-      await dataService.saveCloudPrayer(currentUser.uid, newPrayer);
+    // 3. Save to destination
+    if (isSignedIn && activeUser) {
+      // Ensure the authenticated user UID matches the intended prayer owner
+      if (newPrayer.userId !== activeUser.uid) {
+        showNotice("Authentication mismatch. Please try saving again.", "error", 6000);
+        return { success: false, error: "User UID does not match authenticated user." };
+      }
+
+      const res = await dataService.saveCloudPrayer(activeUser.uid, newPrayer);
+      if (res.success) {
+        showNotice("Your prayer has been saved.", "success");
+        saveResult = { success: true };
+      } else {
+        const errorMsg = res.error || "Cloud synchronization was not confirmed by the server.";
+        showNotice("Your prayer is saved in this browser but hasn't synced to your Google account yet. Please try again.", "error", 6000);
+        saveResult = { success: false, error: errorMsg };
+      }
     } else {
-      dataService.saveGuestPrayers(nextPrayers);
+      // Guest storage (only after confirmed auth initialization and no user)
+      dataService.saveGuestPrayers([newPrayer, ...prayers]);
+      showNotice("Your prayer has been saved.", "success");
+      saveResult = { success: true };
     }
 
-    // Streaks and Badges Progression
+    // 4. CRITICAL: Only update progress, streaks, badges, or prayer list state after a confirmed successful save!
+    if (!saveResult.success) {
+      return saveResult;
+    }
+
+    const nextPrayers = [newPrayer, ...prayers.filter(p => p.id !== newPrayer.id)];
+    setPrayers(nextPrayers);
+
+    // Streaks and Badges Progression (ONLY AFTER CONFIRMED SUCCESSFUL SAVE)
     const todayStr = new Date().toISOString().split("T")[0];
     let updatedBadges = [...(profile.unlockedBadges || [])];
     if (!updatedBadges.includes("first_prayer")) {
@@ -300,6 +382,7 @@ export default function App() {
     };
 
     await updateProfileAndSave(updatedProfile);
+    return saveResult;
   };
 
   // Toggle Answered Prayer Checklist
@@ -314,7 +397,12 @@ export default function App() {
     setPrayers(nextPrayers);
 
     if (isUserSignedIn && currentUser) {
-      await dataService.saveCloudPrayer(currentUser.uid, updatedPrayer);
+      const res = await dataService.saveCloudPrayer(currentUser.uid, updatedPrayer);
+      if (res.success) {
+        showNotice(updatedPrayer.isAnswered ? "Answered prayer recorded." : "Your prayer has been saved.", "success");
+      } else {
+        showNotice("Your prayer is saved in this browser but hasn't synced to your Google account yet. Please try again.", "error", 6000);
+      }
     } else {
       dataService.saveGuestPrayers(nextPrayers);
     }
@@ -448,17 +536,19 @@ export default function App() {
     <AppErrorBoundary>
       <div className="min-h-screen sacred-bg text-slate-800 flex flex-col justify-between font-sans">
         
-        {/* TOAST NOTIFICATION */}
+        {/* TOAST NOTIFICATION WITH WARM FAITH-CENTERED MESSAGES */}
         <AnimatePresence>
-          {authNotification && (
+          {saveStatusNotice && (
             <motion.div
               initial={{ opacity: 0, y: -20 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -20 }}
               className="fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-2xl bg-slate-900/95 text-white text-xs font-medium shadow-2xl flex items-center gap-2 border border-slate-700/80 backdrop-blur-md max-w-md text-center"
             >
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>{authNotification}</span>
+              {saveStatusNotice.type === "success" && <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />}
+              {saveStatusNotice.type === "pending" && <RefreshCw className="w-3.5 h-3.5 text-amber-300 animate-spin shrink-0" />}
+              {saveStatusNotice.type === "error" && <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />}
+              <span>{saveStatusNotice.message}</span>
             </motion.div>
           )}
         </AnimatePresence>
@@ -497,7 +587,7 @@ export default function App() {
               <span className="font-extrabold font-mono text-slate-900">{profile.streakCount}d</span>
             </div>
 
-            {/* PHASE 1 & 6: Sign In / Signed in controls */}
+            {/* Sign In / Signed in controls */}
             {isUserSignedIn ? (
               <div className="flex items-center gap-2.5 sm:gap-3 bg-white p-1 pl-3 pr-2 rounded-full border border-sacred-purple/20 shadow-xs">
                 <div className="text-left hidden md:block leading-tight">
@@ -565,7 +655,7 @@ export default function App() {
           </div>
         </header>
 
-        {/* PHASE 6: Warm Guest Notice Banner */}
+        {/* Warm Guest Notice Banner */}
         {!isUserSignedIn && (
           <div className="bg-gradient-to-r from-sacred-purple-light to-sacred-pink-light/60 border-b border-sacred-purple/10 px-4 py-2 text-center text-xs text-slate-700 flex items-center justify-center gap-2">
             <Lock className="w-3.5 h-3.5 text-sacred-purple shrink-0" />
@@ -675,14 +765,15 @@ export default function App() {
           </AnimatePresence>
         </main>
 
-        {/* PHASE 3: Migration Modal Dialog */}
+        {/* Step 4 Migration Modal Dialog */}
         <MigrationModal
           isOpen={showMigrationModal}
           onConfirm={handleConfirmMigration}
           onDecline={handleDeclineMigration}
+          isMigrating={isMigrating}
         />
 
-        {/* PHASE 1: Unauthorized Domain Modal */}
+        {/* Unauthorized Domain Modal */}
         <UnauthorizedDomainModal
           isOpen={showUnauthorizedDomainModal}
           onClose={() => setShowUnauthorizedDomainModal(false)}

@@ -6,7 +6,7 @@ import { PrayerEntry } from "../firebase";
 interface DailyLogProps {
   prayers: PrayerEntry[];
   userId: string;
-  onAddPrayer: (title: string, content: string, isShared: boolean, aiSuggestions?: string) => Promise<void>;
+  onAddPrayer: (title: string, content: string, isShared: boolean, aiSuggestions?: string, existingId?: string) => Promise<{ success: boolean; error?: string } | void>;
   onToggleAnswered: (prayer: PrayerEntry) => Promise<void>;
   onDeletePrayer: (id: string) => Promise<void>;
   onTriggerAIStat: () => void; // call to increment AI usage counter in badges
@@ -31,6 +31,11 @@ export function DailyLog({
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
   
+  // Submission, Retry & Document ID tracking
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [activeDocId, setActiveDocId] = useState<string | null>(null);
+  const [retryNotice, setRetryNotice] = useState<string | null>(null);
+
   // AI assist states
   const [isExpanding, setIsExpanding] = useState(false);
   const [aiResult, setAiResult] = useState<{ content: string; scripture: string; isFallback: boolean; tips?: string } | null>(null);
@@ -65,18 +70,46 @@ export function DailyLog({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!content.trim()) return;
+    if (!content.trim() || isSubmitting) return;
     
+    // Prevent repeated submissions while saving
+    setIsSubmitting(true);
+    setRetryNotice(null);
+
     // Default title if empty
     const prayerTitle = title.trim() || `My Prayer - ${new Date().toLocaleDateString()}`;
     
-    await onAddPrayer(prayerTitle, content.trim(), false, aiResult?.content);
-    
-    // Reset form
-    setTitle("");
-    setContent("");
-    setAiResult(null);
-    showNotice("Prayer entry logged to your book of faith!");
+    // Use the same prayer document ID on retry to avoid duplicates
+    const docId = activeDocId || ("pray_" + Date.now().toString() + "_" + Math.random().toString(36).substring(2, 6));
+    if (!activeDocId) {
+      setActiveDocId(docId);
+    }
+
+    try {
+      const result = await onAddPrayer(prayerTitle, content.trim(), false, aiResult?.content, docId);
+      
+      // Only clear prayer form and display success when saving is confirmed successful
+      if (result && result.success) {
+        setTitle("");
+        setContent("");
+        setAiResult(null);
+        setActiveDocId(null);
+        setRetryNotice(null);
+        showNotice("Prayer entry logged to your book of faith!");
+      } else {
+        // Saving failed or only a local pending backup was created:
+        // Do not clear the form; preserve complete prayer text and show clear retry message
+        const errMsg = result && (result as any).error ? (result as any).error : "Cloud synchronization was not confirmed by the server.";
+        setRetryNotice(`Your prayer text is preserved. Cloud sync was not confirmed: ${errMsg} Please click to retry.`);
+        showNotice("Cloud save not confirmed. Prayer text preserved — please retry.");
+      }
+    } catch (err: any) {
+      const errMsg = err?.message || "An error occurred while saving.";
+      setRetryNotice(`Your prayer text is preserved. Error: ${errMsg} Please click to retry.`);
+      showNotice("Cloud save failed. Prayer text preserved — please retry.");
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const showNotice = (msg: string) => {
@@ -281,12 +314,29 @@ export function DailyLog({
 
 
 
+              {retryNotice && (
+                <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl text-xs text-amber-200 space-y-1">
+                  <div className="font-bold flex items-center gap-1.5 text-amber-300 text-[11px] uppercase tracking-wider">
+                    <span>⚠️ Save Incomplete</span>
+                  </div>
+                  <p className="text-[11px] text-slate-300 leading-relaxed">
+                    {retryNotice}
+                  </p>
+                </div>
+              )}
+
               <button
                 type="submit"
-                disabled={!content.trim()}
-                className="w-full bg-gradient-to-r from-sacred-purple to-sacred-pink hover:opacity-95 text-white font-bold py-3.5 rounded-xl transition duration-200 disabled:opacity-40 text-xs tracking-wider uppercase shadow-lg shadow-sacred-purple/15 cursor-pointer"
+                disabled={!content.trim() || isSubmitting}
+                className="w-full bg-gradient-to-r from-sacred-purple to-sacred-pink hover:opacity-95 text-white font-bold py-3.5 rounded-xl transition duration-200 disabled:opacity-40 text-xs tracking-wider uppercase shadow-lg shadow-sacred-purple/15 cursor-pointer flex items-center justify-center gap-2"
               >
-                ADD TO MY PRAYER JOURNAL <Plus className="w-3.5 h-3.5 inline ml-1" />
+                {isSubmitting ? (
+                  <span>SAVING PRAYER...</span>
+                ) : activeDocId ? (
+                  <>RETRY SAVING PRAYER <Plus className="w-3.5 h-3.5 inline ml-1" /></>
+                ) : (
+                  <>ADD TO MY PRAYER JOURNAL <Plus className="w-3.5 h-3.5 inline ml-1" /></>
+                )}
               </button>
             </form>
           </div>
